@@ -22,6 +22,10 @@
   </p>
 
   <p>
+    <a href="https://trendshift.io/repositories/372353?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-372353" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/372353/daily?language=TypeScript" alt="qianyiai%2FKuroCat | Trendshift" width="250" height="55"/></a>
+  </p>
+
+  <p>
     <a href="https://pan.quark.cn/s/673684ea4103"><strong>☁️ Quark クラウド（Win/Mac/Linux/Android）</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/ja/"><strong>🌐 公式サイト＆3D体験</strong></a> &nbsp;·&nbsp;
     <a href="https://kurocat.org/ja/download/"><strong>📥 公式ダウンロード</strong></a> &nbsp;·&nbsp;
@@ -40,13 +44,7 @@
 > 公式フォルダ [**「KuroCat 谦一_官方」を Quark クラウドで開く →**](https://pan.quark.cn/s/673684ea4103)（アプリ共有コード：`/~f3813cZv6O~:/`）。開くだけで無料オープンソース開発の応援になります！
 
 > [!CAUTION]
-> **公式サイトのご案内および偽サイト `kurocat.net` に関するセキュリティ警告**
->
-> **KuroCat の唯一の公式サイトは [`https://kurocat.org/ja/`](https://kurocat.org/ja/)**、公式リポジトリは [`https://github.com/qianyiai/KuroCat`](https://github.com/qianyiai/KuroCat) です。
->
-> 作者と無関係ななりすましサイト **`kurocat.net`** が、非公式の **`64.25 MB` `KuroCat.v5.1.0.zip`**（SHA-256: `19ad10c48a7448584f1d00aa086f52b38231bacd659f04e83d3cefc60209796d`、不明な `35.92 MB KuroCat.exe`＋`50 MiB` の異常パディングファイル入り）を配布しています。公式 Windows 10/11 版は **`約 2.4 MB`** のインストーラーのみです。**`kurocat.net` から絶対にダウンロード・実行しないでください。** 詳細は [**公式セキュリティ警告**](https://kurocat.org/ja/security/) をご確認ください。
-
-<br />
+> **偽サイト `kurocat.net`（マルウェア危険）**：実行厳禁！公式は [**kurocat.org**](https://kurocat.org/ja/) のみ · [**詳細・対処**](https://kurocat.org/ja/security/) · [`SECURITY.md`](./SECURITY.md)
 
 ## 🎬 実機デモ
 
@@ -83,19 +81,20 @@
 
 <a id="download"></a>
 
-## 📥 クイックダウンロード（`v5.1.3`）
+## 📥 クイックダウンロード（`v5.1.7`）
 
-> ✨ **v5.1.3 の新機能**：全プラットフォーム対応 **20%–100% 不透明度調整**、**KuroCat Live クロマキー専用配信窓**、**2D/3D/MCP 22 項目フル顔造形**、**実録猫ゴロゴロ音＆打鍵サウンド**、**端からチラ見（Edge-Peek）＆新待機アクション**、**Android v5.1.3 機能同期** を追加し、管理者再起動・ドラッグ・金融パスワード保護・リモートデスクトップ退避・macOS 入力監視・視聴者視点マウス向きを修正（#98 #80 #87 #40 #63 #92）。詳細は [Releases](https://github.com/qianyiai/KuroCat/releases) をご覧ください。
+> ✨ **v5.1.7 の改善**：**Windows / macOS タスクバー・メニューバーからの統一カスタムコントロールパネル表示**（非表示/一時停止時のワンクリック復帰バーとマルチディスプレイ選択に対応）、**多言語対応お魚ネームタグ**（3D/2D/OBS/Android/MCP 同期）、**KylinOS V10 ネイティブ版（amd64/arm64）**、**縮小時の見切れ・AI バブル 3 方向自動拡張修正（#150）**、さらに Wayland 入力＆画面ロック保護（#147）、Linux AT-SPI2 パスワード保護強化（#149）、Android おやつ給餌修正（#151）、CAD 軽量化（#152）、AI Hook 自動修復（#153）、Valve Steam Controller 対応（#154）を反映しました。詳細は [Releases](https://github.com/qianyiai/KuroCat/releases) をご覧ください。
 
 | プラットフォーム | 推奨パッケージ | サイズ | ダウンロード |
 | --- | --- | :---: | --- |
-| **🪟 Windows 10 / 11** | x64 インストーラー（65% / 108 キー切替内蔵） | 2.40 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-5.1.3-x64-setup.exe) · [**高速 CDN**](https://kurocat.org/ja/#download) |
-| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) &amp; Intel ユニバーサル DMG | 6.57 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-macos-universal.dmg) · [**高速 CDN**](https://kurocat.org/releases/v5.1.3/KuroCat-v5.1.3-macos-universal.dmg) |
-| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ | 2.66 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-linux-amd64.AppImage) · [**高速 CDN**](https://kurocat.org/ja/#linux-download) |
-| **🐧 Linux (ARM64)** | ARM64 / Raspberry Pi | 2.62 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-linux-arm64.AppImage) · [**高速 CDN**](https://kurocat.org/ja/#linux-download) |
-| **🖥️ Windows 7 SP1 (64bit)** | x64 ポータブル（オフライン WebView2 109 同梱） | 179.3 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-win7-x64-portable.zip) · [**高速 CDN**](https://kurocat.org/releases/v5.1.3/KuroCat-v5.1.3-win7-x64-portable.zip) |
-| **🖥️ Windows 7 SP1 (32bit)** | x86 ポータブル（オフライン WebView2 109 同梱） | 159.4 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-win7-x86-portable.zip) · [**高速 CDN**](https://kurocat.org/releases/v5.1.3/KuroCat-v5.1.3-win7-x86-portable.zip) |
-| **🤖 Android** | Android APK | 5.17 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.3/KuroCat-v5.1.3-android.apk) · [**高速 CDN**](https://kurocat.org/releases/v5.1.3/KuroCat-v5.1.3-android.apk) |
+| **🪟 Windows 10 / 11** | x64 インストーラー（65% / 98 / 108 / Mac 切替内蔵） | 3.02 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-5.1.7-x64-setup.exe) · [**高速 CDN**](https://kurocat.org/ja/#download) |
+| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) &amp; Intel ユニバーサル DMG | 8.09 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-macos-universal.dmg) · [**高速 CDN**](https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-macos-universal.dmg) |
+| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ | 3.57 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-amd64.AppImage) · [**高速 CDN**](https://kurocat.org/ja/#linux-download) |
+| **🐧 Linux (ARM64)** | ARM64 / Raspberry Pi | 3.59 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-arm64.AppImage) · [**高速 CDN**](https://kurocat.org/ja/#linux-download) |
+| **🐉 KylinOS V10 SP1** | ネイティブ GTK3 + WebKitGTK-4.0 (GLIBC 2.31) | 2.11 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-kylin-v10-arm64.deb) |
+| **🖥️ Windows 7 SP1 (64bit)** | x64 ポータブル（オフライン WebView2 109 同梱） | 179.9 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**高速 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
+| **🖥️ Windows 7 SP1 (32bit)** | x86 ポータブル（オフライン WebView2 109 同梱） | 160.0 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**高速 CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
+| **🤖 Android** | Android APK | 6.23 MB | [**☁️ Quark**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-android.apk) · [**高速 CDN**](https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-android.apk) |
 
 **🍺 macOS Homebrew ワンライン導入**（推奨・隔離属性を自動解除するため手動 `xattr` 不要）：
 
@@ -181,6 +180,8 @@ brew install --cask qianyiai/tap/kurocat
 
 ## 🤖 AI 相棒 &amp; MCP カスタマイズ
 
+[![KuroCat MCP server on Glama](https://glama.ai/mcp/servers/qianyiai/KuroCat/badges/score.svg)](https://glama.ai/mcp/servers/qianyiai/KuroCat)
+
 単体バイナリに **Stdio** とローカル **Streamable HTTP（`127.0.0.1:27420`）** の MCP サーバーを内蔵（Node.js / Python 不要）：
 
 1. KuroCat を起動し、右クリック → **MCP 拡張を有効化** → **MCP 設定をコピー**。
@@ -207,12 +208,12 @@ brew install --cask qianyiai/tap/kurocat
 | ツール | 機能 |
 | --- | --- |
 | `list_cats` | 内蔵・カスタムスキン一覧と現在アクティブな猫を取得 |
-| `get_cat_schema` | 模様・16 スポット座標・7 種の 2D/3D 輪郭スキーマを取得 |
-| `upsert_cat` | カスタム猫を作成・更新し 0.4 秒でホットリロード |
+| `get_cat_schema` | 模様・16 スポット座標・2D/3D 輪郭スキーマを取得 |
+| `upsert_cat` | カスタム猫を作成・更新し 2D/3D に即座反映 |
 | `patch_cat` | 既存または内蔵スキンを部分微調整 |
 | `switch_cat` | ID 指定で即座にスキン切替 |
 | `delete_cat` | カスタム猫を削除（または内蔵スキンをリセット） |
-| `get_settings` / `update_settings` | ズーム・配列・バブル・ゴロゴロ音・透過ロック等を変更 |
+| `get_settings` / `update_settings` | ズーム・不透明度・配列・バブル・ゴロゴロ音・透過ロック等を変更 |
 | `set_agent_status` | AI エージェント状態（思考／実装／実行／待機／エラー／完了）を同期 |
 | `trigger_action` | なでなで・喜び・怒り・居眠りアクションを再生 |
 
@@ -256,7 +257,7 @@ npm run tauri:build
 [MIT License](LICENSE) のもとで完全無料・オープンソースとして公開しています。気に入っていただけたらぜひ ⭐ Star で応援してください！
 
 - **🐳 大肥魚（クジラ娘）** 素材は MIT ライセンスの [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（派生元 [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)）に基づいています（`src/assets/dafeiyu/LICENSE-MIT.txt`）。
-- **コントリビューター**：[@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75) の皆様に感謝いたします。
+- **コントリビューター**：[@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86), [@oitsukiii](https://github.com/oitsukiii) (#123), [@hsm-lv](https://github.com/hsm-lv) (#141) の皆様に感謝いたします。
 
 ---
 

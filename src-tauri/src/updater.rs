@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -12,6 +13,11 @@ const REPO_RELEASES_PAGE: &str = "https://github.com/blueuld/kurocat/releases/la
 // （60 次/小时/IP）。国内走共享出口代理时，API 极易被限流成 403，而这条路径不受影响。
 const MANIFEST_LATEST: &str =
     "https://github.com/blueuld/kurocat/releases/latest/download/latest.json";
+
+const BG_UPDATE_INITIAL_DELAY_SECS: u64 = 8;
+const BG_UPDATE_BASE_INTERVAL_SECS: u64 = 30 * 60;
+const BG_UPDATE_JITTER_SECS: u64 = 3 * 60;
+const BG_UPDATE_SLEEP_STEP_SECS: u64 = 60;
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -121,6 +127,12 @@ fn detect_install_kind() -> &'static str {
     }
     #[cfg(target_os = "linux")]
     {
+        if cfg!(feature = "kylin-v10") {
+            if cfg!(target_arch = "aarch64") {
+                return "linux-kylin-v10-deb-arm64";
+            }
+            return "linux-kylin-v10-deb-amd64";
+        }
         if cfg!(target_arch = "aarch64") {
             return "linux-deb-arm64";
         }
@@ -192,11 +204,25 @@ fn select_asset<'a>(assets: &'a [GhAsset], install_kind: &str) -> Option<&'a GhA
                     .iter()
                     .find(|a| a.name.to_ascii_lowercase().ends_with("-macos-universal.dmg"))
             }),
+        "linux-kylin-v10-deb-arm64" => assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".deb")
+                && n.contains("kylin-v10")
+                && (n.contains("arm64") || n.contains("aarch64"))
+        }),
+        "linux-kylin-v10-deb-amd64" => assets.iter().find(|a| {
+            let n = a.name.to_ascii_lowercase();
+            n.ends_with(".deb")
+                && n.contains("kylin-v10")
+                && (n.contains("amd64") || n.contains("x86_64"))
+        }),
         "linux-deb-arm64" => assets
             .iter()
             .find(|a| {
                 let n = a.name.to_ascii_lowercase();
-                n.ends_with(".deb") && (n.contains("arm64") || n.contains("aarch64"))
+                n.ends_with(".deb")
+                    && !n.contains("kylin-v10")
+                    && (n.contains("arm64") || n.contains("aarch64"))
             })
             .or_else(|| {
                 assets.iter().find(|a| {
@@ -208,7 +234,9 @@ fn select_asset<'a>(assets: &'a [GhAsset], install_kind: &str) -> Option<&'a GhA
             .iter()
             .find(|a| {
                 let n = a.name.to_ascii_lowercase();
-                n.ends_with(".deb") && (n.contains("amd64") || n.contains("x86_64"))
+                n.ends_with(".deb")
+                    && !n.contains("kylin-v10")
+                    && (n.contains("amd64") || n.contains("x86_64"))
             })
             .or_else(|| {
                 assets.iter().find(|a| {
@@ -823,6 +851,8 @@ fn fetch_json_from_url(url: &str, accept: &str, connect_secs: &str, max_secs: &s
             &format!("User-Agent: KuroCat/{}", CURRENT_VERSION),
             "-H",
             accept,
+            "-H",
+            "Cache-Control: no-cache",
             url,
         ])
         .output()
@@ -1318,13 +1348,57 @@ pub fn perform_update_install(app: &AppHandle, info: UpdateInfo) -> Result<(), S
     }
 }
 
+fn next_background_check_interval_secs(rng: &mut u64) -> u64 {
+    *rng = rng
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let min_secs = BG_UPDATE_BASE_INTERVAL_SECS.saturating_sub(BG_UPDATE_JITTER_SECS);
+    let span = BG_UPDATE_JITTER_SECS.saturating_mul(2).saturating_add(1);
+    min_secs + ((*rng >> 16) % span)
+}
+
+fn should_notify_background_update(last_notified_ver: &mut Option<String>, latest_ver: &str) -> bool {
+    if last_notified_ver.as_deref() == Some(latest_ver) {
+        return false;
+    }
+    *last_notified_ver = Some(latest_ver.to_string());
+    true
+}
+
+/// Sleeps for `target_secs` in short slices while checking wall-clock elapsed time so waking
+/// a laptop after overnight sleep triggers a fresh update check within <= 60s instead of
+/// waiting out the entire pre-sleep remainder.
+fn sleep_interval_with_wake_detect(target_secs: u64) {
+    let start_wall = std::time::SystemTime::now();
+    let mut slept_secs: u64 = 0;
+    while slept_secs < target_secs {
+        let step = (target_secs - slept_secs).min(BG_UPDATE_SLEEP_STEP_SECS).max(1);
+        std::thread::sleep(std::time::Duration::from_secs(step));
+        slept_secs = slept_secs.saturating_add(step);
+        if let Ok(wall_elapsed) = std::time::SystemTime::now().duration_since(start_wall) {
+            if wall_elapsed.as_secs() >= target_secs {
+                break;
+            }
+        }
+    }
+}
+
 pub fn start_background_update_checker(app: AppHandle) {
     std::thread::spawn(move || {
         // Gentle initial delay after launch so startup stays instant & quiet
-        std::thread::sleep(std::time::Duration::from_secs(8));
+        std::thread::sleep(std::time::Duration::from_secs(BG_UPDATE_INITIAL_DELAY_SECS));
+        let mut rng = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            ^ ((std::process::id() as u64).wrapping_mul(0x517C_C1B7_2722_0A95));
+        let mut last_notified_ver: Option<String> = None;
+
         loop {
             if let Ok(info) = check_latest_update() {
-                if info.has_update {
+                if info.has_update
+                    && should_notify_background_update(&mut last_notified_ver, &info.latest_version)
+                {
                     emit_progress(
                         &app,
                         "available",
@@ -1333,8 +1407,9 @@ pub fn start_background_update_checker(app: AppHandle) {
                     );
                 }
             }
-            // Re-check every 6 hours while running
-            std::thread::sleep(std::time::Duration::from_secs(6 * 3600));
+            // Re-check every ~30 minutes (27-33 min with jitter) while running, and promptly after sleep wake
+            let wait_secs = next_background_check_interval_secs(&mut rng);
+            sleep_interval_with_wake_detect(wait_secs);
         }
     });
 }
@@ -1393,6 +1468,52 @@ mod tests {
         );
         let mac_asset = select_asset(&rel.assets, "macos-app").expect("select mac tar.gz");
         assert!(mac_asset.name.ends_with(".app.tar.gz"));
+    }
+
+    #[test]
+    fn select_asset_distinguishes_linux_standard_and_kylin_v10() {
+        let assets = vec![
+            GhAsset {
+                name: "KuroCat-v5.1.7-kylin-v10-arm64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-kylin-v10-arm64.deb".to_string(),
+                size: Some(3200000),
+                digest: None,
+            },
+            GhAsset {
+                name: "KuroCat-v5.1.7-kylin-v10-amd64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-kylin-v10-amd64.deb".to_string(),
+                size: Some(3200000),
+                digest: None,
+            },
+            GhAsset {
+                name: "KuroCat-v5.1.7-linux-arm64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-linux-arm64.deb".to_string(),
+                size: Some(3500000),
+                digest: None,
+            },
+            GhAsset {
+                name: "KuroCat-v5.1.7-linux-amd64.deb".to_string(),
+                browser_download_url: "https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-linux-amd64.deb".to_string(),
+                size: Some(3500000),
+                digest: None,
+            },
+        ];
+        assert_eq!(
+            select_asset(&assets, "linux-kylin-v10-deb-arm64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-kylin-v10-arm64.deb")
+        );
+        assert_eq!(
+            select_asset(&assets, "linux-kylin-v10-deb-amd64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-kylin-v10-amd64.deb")
+        );
+        assert_eq!(
+            select_asset(&assets, "linux-deb-arm64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-linux-arm64.deb")
+        );
+        assert_eq!(
+            select_asset(&assets, "linux-deb-amd64").map(|a| a.name.as_str()),
+            Some("KuroCat-v5.1.7-linux-amd64.deb")
+        );
     }
 
     #[test]
@@ -1458,6 +1579,35 @@ mod tests {
         assert_eq!(host2, "127.0.0.1");
         assert_eq!(port2, 8080);
         assert_eq!(path2, "/dl?v=1");
+    }
+
+    #[test]
+    fn background_check_interval_stays_within_jitter_bounds() {
+        let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
+        let min_secs = BG_UPDATE_BASE_INTERVAL_SECS - BG_UPDATE_JITTER_SECS;
+        let max_secs = BG_UPDATE_BASE_INTERVAL_SECS + BG_UPDATE_JITTER_SECS;
+        let mut seen_distinct = std::collections::HashSet::new();
+        for _ in 0..64 {
+            let secs = next_background_check_interval_secs(&mut seed);
+            assert!(
+                (min_secs..=max_secs).contains(&secs),
+                "interval {}s out of [{}s, {}s]",
+                secs,
+                min_secs,
+                max_secs
+            );
+            seen_distinct.insert(secs);
+        }
+        assert!(seen_distinct.len() > 16, "jitter should spread across range");
+    }
+
+    #[test]
+    fn background_update_notification_dedupes_same_version() {
+        let mut last = None;
+        assert!(should_notify_background_update(&mut last, "5.2.0"));
+        assert!(!should_notify_background_update(&mut last, "5.2.0"));
+        assert!(should_notify_background_update(&mut last, "5.2.1"));
+        assert!(!should_notify_background_update(&mut last, "5.2.1"));
     }
 
     #[test]
