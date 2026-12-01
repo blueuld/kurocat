@@ -7,10 +7,15 @@
   </p>
 
   <p>
-    <a href="./README.md">🇨🇳 简体中文</a> &nbsp;·&nbsp;
-    <strong>🇺🇸 English</strong> &nbsp;·&nbsp;
-    <a href="./README.ja.md">🇯🇵 日本語</a> &nbsp;·&nbsp;
-    <a href="./README.ko.md">🇰🇷 한국어</a>
+    <a href="./README.md">简体中文</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp;
+    <strong>English</strong> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.ja.md">日本語</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.ko.md">한국어</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.es.md">Español</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.pt-BR.md">Português</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.ru.md">Русский</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.de.md">Deutsch</a>
   </p>
 
   <p>
@@ -81,20 +86,20 @@
 
 <a id="download"></a>
 
-## 📥 Quick Download (`v5.1.7`)
+## 📥 Quick Download (`v5.1.8`)
 
-> ✨ **New in v5.1.7**: **Custom tray / menu bar control panel on Windows & macOS** (anchored above the taskbar or below the macOS menu bar with hidden/paused quick-restore banner & multi-display selector), **bilingual metallic fish name tags** (`Kuro / Latte / Mango / Mochi / Oreo / Mocha` synced across 3D/2D/OBS/Android/MCP), **native KylinOS V10 builds (`amd64`/`arm64`)**, **small-scale clipping & 3-sided AI bubble apron fixes (#150)**, plus Wayland evdev + screen-lock privacy (#147), Linux AT-SPI2 password guard (#149), Android treat fix (#151), CAD smoothness (#152), non-blocking AI companion hooks with startup self-heal (#153), and Valve Steam Controller support (#154). See full notes in [Releases](https://github.com/qianyiai/KuroCat/releases).
+> ✨ **New in v5.1.8**: **Cross-platform memory footprint optimization** (Windows resident RAM reduced from 99 MB to ~76 MB; lazy engine/locale loading & idle trimming across macOS, Linux, KylinOS V10 & Android), **independent Fish Name Tag toggle** (wear a collar with or without the tag — thanks [@Perfect9s](https://github.com/Perfect9s) #180), **zero-stutter AutoCAD/CAD & 3A gaming support** (passive Raw Input for high-polling mice + automatic fullscreen game yield), **upgraded Password Privacy Guard** across browsers/desktop/Linux/Android, and **macOS 12–26, Wayland global input, & local bridge security hardening**.
 
 | Platform | Recommended Build | Size | Download |
 | --- | --- | :---: | --- |
-| **🪟 Windows 10 / 11** | x64 Installer (65% / 98 / 108 / Mac layouts) | 3.02 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-5.1.7-x64-setup.exe) · [**Fast CDN**](https://kurocat.org/en/#download) |
-| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) & Intel Universal DMG | 8.09 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-macos-universal.dmg) · [**Fast CDN**](https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-macos-universal.dmg) |
-| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ / KylinOS V11+ | 3.57 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-amd64.AppImage) · [**Fast CDN**](https://kurocat.org/en/#linux-download) |
-| **🐧 Linux (ARM64)** | ARM64 / Raspberry Pi / KylinOS V11+ | 3.59 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-arm64.AppImage) · [**Fast CDN**](https://kurocat.org/en/#linux-download) |
-| **🐉 KylinOS V10 SP1** | Native GTK3 + WebKitGTK-4.0 (GLIBC 2.31) | 2.11 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-kylin-v10-arm64.deb) |
+| **🪟 Windows 10 / 11** | x64 Installer (65% / 98 / 108 / Mac layouts) | 3.02 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-5.1.8-x64-setup.exe) · [**Fast CDN**](https://kurocat.org/en/#download) |
+| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) & Intel Universal DMG | 8.09 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) · [**Fast CDN**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) |
+| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ / KylinOS V11+ | 3.57 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.AppImage) · [**Fast CDN**](https://kurocat.org/en/#linux-download) |
+| **🐧 Linux (ARM64)** | ARM64 / Raspberry Pi / KylinOS V11+ | 3.59 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.AppImage) · [**Fast CDN**](https://kurocat.org/en/#linux-download) |
+| **🐉 KylinOS V10 SP1** | Native GTK3 + WebKitGTK-4.0 (GLIBC 2.31) | 2.11 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-arm64.deb) |
 | **🖥️ Windows 7 SP1 (64-bit)** | x64 Portable (bundled offline WebView2 109) | 179.9 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**Fast CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
 | **🖥️ Windows 7 SP1 (32-bit)** | x86 Portable (bundled offline WebView2 109) | 160.0 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**Fast CDN**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
-| **🤖 Android** | Android APK | 6.23 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-android.apk) · [**Fast CDN**](https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-android.apk) |
+| **🤖 Android** | Android APK | 6.23 MB | [**☁️ Quark Drive**](https://pan.quark.cn/s/673684ea4103) · [**GitHub**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-android.apk) · [**Fast CDN**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-android.apk) |
 
 **🍺 macOS Homebrew One-Line Install** (recommended — clears quarantine automatically, no manual `xattr`):
 
@@ -156,7 +161,7 @@ irm https://kurocat.org/install.ps1 | iex
 
 - Built on Ubuntu 22.04 baseline; requires **`glibc >= 2.34`** (Ubuntu 22.04+, Debian 12+, KylinOS V11+).
 - `.deb` requires `libwebkit2gtk-4.1-0` and `libayatana-appindicator3-1`; `.AppImage` runs without root.
-- Dynamically loads X11 `XRecord` (rootless global hooks) with automatic Wayland `evdev` fallback.
+- Dynamically loads X11 `XRecord` (rootless global hooks); on **Wayland** sessions (such as Ubuntu 24.04/26.04 GNOME), run `sudo usermod -aG input "$USER"` once and log out/in so KuroCat automatically switches to read-only `evdev` for system-wide keyboard, mouse & touchpad tracking (automatically muted while screen-locked).
 
 </details>
 
@@ -292,7 +297,8 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
 Released under the [MIT License](LICENSE). Completely free and open source — if KuroCat brightens your coding or streaming setup, a ⭐ Star means a lot!
 
 - **🐳 BigFish (Whale-Girl)** runtime assets are adapted from the MIT-licensed project [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet) (derived from [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)); see `src/assets/dafeiyu/LICENSE-MIT.txt`.
-- **Contributors**: Special thanks to [@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86), [@oitsukiii](https://github.com/oitsukiii) (#123), and [@hsm-lv](https://github.com/hsm-lv) (#141).
+- **🔐 Windows Code Signing**: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+- **Contributors**: Special thanks to [@XYZliang](https://github.com/XYZliang), [@CandySunPlus](https://github.com/CandySunPlus) (#51), [@Jack-GPT](https://github.com/Jack-GPT) (#47, #64), [@Mangome](https://github.com/Mangome) (#67, #68), [@Zyred9](https://github.com/Zyred9) (#42, #48), [@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao) (#65, #93), [@hacksmo](https://github.com/hacksmo) (#45), [@LiMuhua](https://github.com/LiMuhua) (#75), [@wte-81](https://github.com/wte-81) (#56, #83, #111), [@Perfect9s](https://github.com/Perfect9s) (#86, #180), [@oitsukiii](https://github.com/oitsukiii) (#123), and [@hsm-lv](https://github.com/hsm-lv) (#141).
 
 ---
 

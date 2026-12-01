@@ -7,10 +7,15 @@
   </p>
 
   <p>
-    <strong>🇨🇳 简体中文</strong> &nbsp;·&nbsp;
-    <a href="./README.en.md">🇺🇸 English</a> &nbsp;·&nbsp;
-    <a href="./README.ja.md">🇯🇵 日本語</a> &nbsp;·&nbsp;
-    <a href="./README.ko.md">🇰🇷 한국어</a>
+    <strong>简体中文</strong> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.zh-TW.md">繁體中文</a> &nbsp;·&nbsp;
+    <a href="./README.en.md">English</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.ja.md">日本語</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.ko.md">한국어</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.es.md">Español</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.pt-BR.md">Português</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.ru.md">Русский</a> &nbsp;·&nbsp;
+    <a href="./docs/i18n/README.de.md">Deutsch</a>
   </p>
 
   <p>
@@ -81,20 +86,20 @@
 
 <a id="download"></a>
 
-## 📥 快速下载（`v5.1.7`）
+## 📥 快速下载（`v5.1.8`）
 
-> ✨ **v5.1.7 重点更新**：**Windows / macOS 任务栏与菜单栏托盘直弹同款控制面板**（含隐藏/暂停顶部恢复条与多显示器选择器）、**双语小鱼干猫牌**（中/英文自动分轨默认名 + 7 种金属质感，2D/3D/OBS/Android 同步）、**银河麒麟 V10 原生专版（amd64/arm64）**、**小缩放裁剪与三向气泡扩窗修复（#150）**，以及 Wayland 全局监听与锁屏隐私（#147）、Linux AT-SPI2 密码防偷窥（#149）、Android 投喂修复（#151）、CAD 流畅度优化（#152）、AI 伴侣 Hook 防卡死自愈（#153）与 Valve Steam 手柄支持（#154）。完整更新日志见 [Releases](https://github.com/qianyiai/KuroCat/releases)。
+> ✨ **v5.1.8 重点更新**：**全平台内存深度优化**（Windows 实测常驻内存从 99 MB 降至 ~76 MB，macOS / Linux / 麒麟 V10 / Android 全面接入懒加载与空闲内存回收）、**小鱼猫牌独立开关**（可单戴项圈、默认开启，感谢 [@Perfect9s](https://github.com/Perfect9s) #180）、**AutoCAD / 重型 CAD 与 3A 游戏零掉帧护航**（高回报率鼠标自动切换零阻塞被动 Raw Input + 全屏游戏自动退让）、**密码隐私自动闭眼全面升级**（兼容浏览器 / 金融客户端 / Linux AT-SPI2 / Android）及 **macOS 12–26 稳定性、Wayland 全局键鼠触控板与本地接口安全加固**。
 
 | 平台 | 推荐版本 | 体积 | 下载链接 |
 | --- | --- | :---: | --- |
-| **🪟 Windows 10 / 11** | x64 经典安装版（内置 65% / 98 / 108 / Mac 键切换） | 3.02 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/#download) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-5.1.7-x64-setup.exe) |
-| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) & Intel 通用 DMG | 8.09 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-macos-universal.dmg) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-macos-universal.dmg) |
-| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ / 麒麟 V11+ | 3.57 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-amd64.AppImage) · [**国内高速**](https://kurocat.org/#linux-download) |
-| **🐧 Linux (ARM64)** | 飞腾 / 鲲鹏 / 麒麟 V11+ / 树莓派 | 3.59 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-linux-arm64.AppImage) · [**国内高速**](https://kurocat.org/#linux-download) |
-| **🐉 银河麒麟 V10 SP1** | 原生 GTK3 + WebKitGTK-4.0 专版（GLIBC 2.31） | 2.11 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-kylin-v10-arm64.deb) |
+| **🪟 Windows 10 / 11** | x64 经典安装版（内置 65% / 98 / 108 / Mac 键切换） | 3.02 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/#download) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-5.1.8-x64-setup.exe) |
+| **🍎 macOS 10.15+** | Apple Silicon (M1–M4) & Intel 通用 DMG | 8.09 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-macos-universal.dmg) |
+| **🐧 Linux (x86_64)** | Ubuntu 22.04+ / Debian 12+ / 麒麟 V11+ | 3.57 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-amd64.AppImage) · [**国内高速**](https://kurocat.org/#linux-download) |
+| **🐧 Linux (ARM64)** | 飞腾 / 鲲鹏 / 麒麟 V11+ / 树莓派 | 3.59 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**`.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.deb) · [**`.AppImage`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-linux-arm64.AppImage) · [**国内高速**](https://kurocat.org/#linux-download) |
+| **🐉 银河麒麟 V10 SP1** | 原生 GTK3 + WebKitGTK-4.0 专版（GLIBC 2.31） | 2.11 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**x86_64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-amd64.deb) · [**ARM64 `.deb`**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-kylin-v10-arm64.deb) |
 | **🖥️ Windows 7 SP1 (64 位)** | 64 位离线兼容绿包（内置 WebView2 109） | 179.9 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x64-portable.zip) |
 | **🖥️ Windows 7 SP1 (32 位)** | 32 位离线兼容绿包（内置 WebView2 109） | 160.0 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/releases/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.5/KuroCat-v5.1.5-win7-x86-portable.zip) |
-| **🤖 Android** | Android 客户端 APK | 6.23 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/releases/v5.1.7/KuroCat-v5.1.7-android.apk) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.7/KuroCat-v5.1.7-android.apk) |
+| **🤖 Android** | Android 客户端 APK | 6.23 MB | [**☁️ 夸克网盘**](https://pan.quark.cn/s/673684ea4103) · [**国内高速**](https://kurocat.org/releases/v5.1.8/KuroCat-v5.1.8-android.apk) · [**GitHub 官方源**](https://github.com/qianyiai/KuroCat/releases/download/v5.1.8/KuroCat-v5.1.8-android.apk) |
 
 **🍺 macOS Homebrew 一键安装**（推荐，自动清理隔离属性、免手动 `xattr`）：
 
@@ -156,7 +161,7 @@ irm https://kurocat.org/install.ps1 | iex
 
 - 基于 Ubuntu 22.04 基线构建，需要 **`glibc >= 2.34`**（适用 Ubuntu 22.04+ / Debian 12+ / 银河麒麟 V11+；暂不支持 `glibc 2.31` 的银河麒麟 V10 SP1）。
 - `.deb` 包依赖 `libwebkit2gtk-4.1-0` 与 `libayatana-appindicator3-1`；无管理员权限可直接运行 `.AppImage`。
-- 原生动态加载 X11 `XRecord`（免 root 捕获全局键鼠），Wayland 环境自动回退 `evdev`。
+- 原生动态加载 X11 `XRecord`（免 root 捕获全局键鼠）；**Wayland 桌面**（如 Ubuntu 24.04/26.04 GNOME）默认隔离其他窗口输入，请执行一次 `sudo usermod -aG input "$USER"` 并注销重新登录后，KuroCat 会自动切换只读 `evdev` 通道实现全桌面全局键鼠与触控板同步（锁屏自动静默）。
 
 </details>
 
@@ -294,7 +299,8 @@ gh secret set MACOS_SIGNING_CERT_PASSWORD < /path/outside/repo/kurocat-signing/k
 本项目基于 [MIT License](LICENSE) 开源，完全免费。如果这只桌面小猫陪你写代码、办公或直播时带来过好心情，欢迎点一颗 ⭐ 支持持续维护！
 
 - **🐳 大肥鱼（鲸鱼娘）** 运行时素材基于 MIT 开源项目 [PC2005-cloud/dsh-pet](https://github.com/PC2005-cloud/dsh-pet)（衍生自 [QCYTSN/dsh-dafeiyu](https://github.com/QCYTSN/dsh-dafeiyu)），详见 `src/assets/dafeiyu/LICENSE-MIT.txt`。
-- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）。
+- **🔐 Windows 代码签名**：免费代码签名由 [SignPath.io](https://signpath.io/) 提供，证书由 [SignPath Foundation](https://signpath.org/) 签发（Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)），详见 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md)。
+- **社区贡献者**：特别感谢 [@XYZliang](https://github.com/XYZliang)、[@CandySunPlus](https://github.com/CandySunPlus)（#51）、[@Jack-GPT](https://github.com/Jack-GPT)（#47, #64）、[@Mangome](https://github.com/Mangome)（#67, #68）、[@Zyred9](https://github.com/Zyred9)（#42, #48）、[@bj-wangxiaoxiao](https://github.com/bj-wangxiaoxiao)（#65, #93）、[@hacksmo](https://github.com/hacksmo)（#45）、[@LiMuhua](https://github.com/LiMuhua)（#75）、[@wte-81](https://github.com/wte-81)（#56, #83, #111）、[@Perfect9s](https://github.com/Perfect9s)（#86, #180）、[@oitsukiii](https://github.com/oitsukiii)（#123）、[@hsm-lv](https://github.com/hsm-lv)（#141）。
 
 ---
 
