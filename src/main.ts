@@ -1,4 +1,4 @@
-import './pet.css';
+import './style.css'; // 必须走 style.css：它 @import pet.css 并追加打字统计 HUD / 悬停淡出补丁
 import type { PadPoint } from './trackpad';
 import { syncDeskOptions } from './deskOptions';
 import { invoke } from '@tauri-apps/api/core';

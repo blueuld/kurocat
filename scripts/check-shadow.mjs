@@ -7,6 +7,8 @@
  *      遮蔽了顶层 const opacitySliderEl = #opacity-slider，导致不透明度滑块没绑事件。
  *   2. 构建产物 dist/assets/menu-*.js 里，preview_opacity 必须绑到 opacity-slider，
  *      hoverFadeOpacity 必须绑到 hover-fade-opacity，不能串绑。
+ *   3. 主窗口必须 import ./style.css（它 @import ./pet.css 并含本地 HUD/淡出补丁）；
+ *      上游 v5.1.8 把 main.ts 改成直接 import ./pet.css，导致打字统计变成无样式裸文本。
  *
  * 用法：npm run check:shadow
  * 退出码：0 = 通过；1 = 发现问题（CI 会据此让构建失败）
@@ -177,6 +179,38 @@ if (fs.existsSync(DIST_ASSETS)) {
   console.log('[check-shadow] 未找到 dist/assets，跳过构建产物绑定核对（本地单独运行脚本时正常）');
 }
 
+/* ---------- 3. 主窗口样式入口守卫 ---------- */
+
+const mainTsPath = path.join(SRC, 'main.ts');
+if (fs.existsSync(mainTsPath)) {
+  const mainTs = fs.readFileSync(mainTsPath, 'utf8');
+  if (/import\s+['"]\.\/pet\.css['"]/.test(mainTs) || !/import\s+['"]\.\/style\.css['"]/.test(mainTs)) {
+    problems.push('src/main.ts 必须 import ./style.css（它 @import ./pet.css），否则打字统计 HUD 与悬停淡出样式失效');
+  }
+}
+const indexHtmlPath = path.join(ROOT, 'dist', 'index.html');
+if (fs.existsSync(indexHtmlPath)) {
+  const html = fs.readFileSync(indexHtmlPath, 'utf8');
+  const linkTags = html.match(/<link\b[^>]*>/g) || [];
+  const stylesheetHrefs = linkTags
+    .filter((tag) => /rel=["']stylesheet["']/.test(tag))
+    .map((tag) => (tag.match(/href=["']([^"']+)["']/) || [])[1])
+    .filter(Boolean);
+  if (!stylesheetHrefs.length) {
+    problems.push('dist/index.html 未引用任何样式表');
+  }
+  for (const href of stylesheetHrefs) {
+    const cssPath = path.join(ROOT, 'dist', href.replace(/^\//, ''));
+    if (!fs.existsSync(cssPath)) {
+      problems.push(`主窗口引用的样式表不存在：${href}`);
+      continue;
+    }
+    if (!fs.readFileSync(cssPath, 'utf8').includes('typing-stats')) {
+      problems.push(`${href} 缺少 typing-stats 样式，主窗口加载的样式表不含本地补丁`);
+    }
+  }
+}
+
 /* ---------- 输出 ---------- */
 
 if (problems.length) {
@@ -185,4 +219,4 @@ if (problems.length) {
   process.exit(1);
 }
 
-console.log(`[check-shadow] 通过：${files.length} 个 TS 文件无顶层/局部同名遮蔽，菜单滑块绑定正确。`);
+console.log(`[check-shadow] 通过：${files.length} 个 TS 文件无顶层/局部同名遮蔽，菜单滑块绑定正确，主窗口样式入口正确。`);
