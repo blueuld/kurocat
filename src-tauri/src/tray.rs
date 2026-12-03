@@ -60,6 +60,7 @@ struct TrayCheckHandles {
     tail_custom: CheckMenuItem<Wry>,
     tail_edge: CheckMenuItem<Wry>,
     tail_off: CheckMenuItem<Wry>,
+    fps_auto: CheckMenuItem<Wry>,
     fps_60: CheckMenuItem<Wry>,
     fps_30: CheckMenuItem<Wry>,
     lang_auto: CheckMenuItem<Wry>,
@@ -286,8 +287,9 @@ pub fn sync_checkmarks(s: &AppSettings) {
         let _ = h.tail_custom.set_checked(s.tail_key_mode == "custom");
         let _ = h.tail_edge.set_checked(s.tail_key_mode == "edge");
         let _ = h.tail_off.set_checked(s.tail_key_mode == "off");
+        let _ = h.fps_auto.set_checked(s.fps_cap == 0);
+        let _ = h.fps_60.set_checked(s.fps_cap == 60);
         let _ = h.fps_30.set_checked(s.fps_cap == 30);
-        let _ = h.fps_60.set_checked(s.fps_cap != 30);
         let _ = h.lang_auto.set_checked(s.language == "auto");
         let _ = h.lang_zh_cn.set_checked(s.language == "zh-CN");
         let _ = h.lang_zh_tw.set_checked(s.language == "zh-TW");
@@ -615,9 +617,10 @@ fn build_tray_menu(
         ],
     )?;
 
-    let fps_60 = CheckMenuItem::with_id(app, "fps_60", t(lang, "tray.fps_60"), true, initial.fps_cap != 30, None::<&str>)?;
+    let fps_auto = CheckMenuItem::with_id(app, "fps_auto", t(lang, "tray.fps_auto"), true, initial.fps_cap == 0, None::<&str>)?;
+    let fps_60 = CheckMenuItem::with_id(app, "fps_60", t(lang, "tray.fps_60"), true, initial.fps_cap == 60, None::<&str>)?;
     let fps_30 = CheckMenuItem::with_id(app, "fps_30", t(lang, "tray.fps_30"), true, initial.fps_cap == 30, None::<&str>)?;
-    let fps_menu = Submenu::with_items(app, t(lang, "tray.fps_menu"), true, &[&fps_60, &fps_30])?;
+    let fps_menu = Submenu::with_items(app, t(lang, "tray.fps_menu"), true, &[&fps_auto, &fps_60, &fps_30])?;
 
     let lang_auto = CheckMenuItem::with_id(app, "lang_auto", t(lang, "tray.lang_auto"), true, initial.language == "auto", None::<&str>)?;
     let lang_sep = PredefinedMenuItem::separator(app)?;
@@ -881,6 +884,7 @@ fn build_tray_menu(
         tail_custom,
         tail_edge,
         tail_off,
+        fps_auto,
         fps_60,
         fps_30,
         lang_auto,
@@ -1529,7 +1533,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     set_pet_visible(app, true);
                     let _ = app.emit("kuro-open-tail-picker", ());
                 }
-                "fps_60" => apply_fps_cap_and_save(app, 0),
+                "fps_auto" => apply_fps_cap_and_save(app, 0),
+                "fps_60" => apply_fps_cap_and_save(app, 60),
                 "fps_30" => apply_fps_cap_and_save(app, 30),
                 "lang_auto" => apply_language_and_save(app, "auto"),
                 "lang_zh-CN" => apply_language_and_save(app, "zh-CN"),

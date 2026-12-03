@@ -3058,7 +3058,7 @@ export class KuroCatEngine {
       const pt = dafeiyuUseTail ? this.getTailTargetPoint(spec) : rawKeyPt;
       this.dafeiyu.onKeyDown(vk, pt, dafeiyuLayout, repeat, dafeiyuUseTail);
       if (this.showKeyBubbles) {
-        const label = formatBubbleForVk(vk, spec);
+        const label = formatBubbleForVk(vk, spec, this.keyboardLayout);
         if (label) {
           this.spawnBubble(label, spec.id === 'space', pt.x, now);
         }
@@ -3114,7 +3114,7 @@ export class KuroCatEngine {
       }
 
       if (this.showKeyBubbles) {
-        const label = formatBubbleForVk(vk, spec);
+        const label = formatBubbleForVk(vk, spec, this.keyboardLayout);
         if (label) {
           this.spawnBubble(label, spec.id === 'space', clampedTailPt.x, now);
         }
@@ -3203,7 +3203,7 @@ export class KuroCatEngine {
     }
 
     if (this.showKeyBubbles) {
-      const label = formatBubbleForVk(vk, spec);
+      const label = formatBubbleForVk(vk, spec, this.keyboardLayout);
       if (label) {
         this.spawnBubble(label, spec.id === 'space', targetPoint.x, now);
       }

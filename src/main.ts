@@ -345,11 +345,10 @@ const stageHost: HandoverStageHost | undefined =
           return g;
         },
         end: async (stageId) => {
-          try {
-            await invoke('end_handover_stage', { stageId });
-          } finally {
-            document.documentElement.style.removeProperty('--pet-stage-w');
-          }
+          await invoke('end_handover_stage', { stageId });
+        },
+        onSettled: () => {
+          document.documentElement.style.removeProperty('--pet-stage-w');
         },
       }
     : undefined;
@@ -1537,7 +1536,7 @@ function syncMenuUI(): void {
     menuEl.querySelectorAll<HTMLButtonElement>('[data-tailmode]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tailmode === tailMode);
     });
-    const fpsCapStr = settings.fpsCap === 30 ? '30' : '0';
+    const fpsCapStr = settings.fpsCap === 30 ? '30' : settings.fpsCap === 60 ? '60' : '0';
     menuEl.querySelectorAll<HTMLButtonElement>('[data-fpscap]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.fpscap === fpsCapStr);
     });
@@ -3869,8 +3868,8 @@ async function bootstrap(): Promise<void> {
     if (!target) return;
 
     const fpsAttr = target.dataset.fpscap;
-    if (fpsAttr === '0' || fpsAttr === '30') {
-      void applySettingsPatch({ fpsCap: fpsAttr === '30' ? 30 : 0 });
+    if (fpsAttr === '0' || fpsAttr === '30' || fpsAttr === '60') {
+      void applySettingsPatch({ fpsCap: fpsAttr === '30' ? 30 : fpsAttr === '60' ? 60 : 0 });
       return;
     }
 

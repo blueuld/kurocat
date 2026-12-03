@@ -843,7 +843,7 @@ function syncUI(): void {
     btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
   });
 
-  const fpsCap = settings.fpsCap === 30 ? '30' : '0';
+  const fpsCap = settings.fpsCap === 30 ? '30' : settings.fpsCap === 60 ? '60' : '0';
   document.querySelectorAll<HTMLButtonElement>('[data-fpscap]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.fpscap === fpsCap);
   });
@@ -1289,8 +1289,8 @@ async function bootstrap(): Promise<void> {
       }
 
       const fpsAttr = target.dataset.fpscap;
-      if (fpsAttr === '0' || fpsAttr === '30') {
-        void applySettingsPatch({ fpsCap: fpsAttr === '30' ? 30 : 0 });
+      if (fpsAttr === '0' || fpsAttr === '30' || fpsAttr === '60') {
+        void applySettingsPatch({ fpsCap: fpsAttr === '30' ? 30 : fpsAttr === '60' ? 60 : 0 });
         return;
       }
 

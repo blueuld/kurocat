@@ -1102,6 +1102,16 @@ mod tests {
     }
 
     #[test]
+    fn fps_cap_normalizes_auto_60_and_30_modes() {
+        assert_eq!(default_fps_cap(), 0);
+        assert_eq!(normalize_fps_cap(0), 0);
+        assert_eq!(normalize_fps_cap(60), 60);
+        assert_eq!(normalize_fps_cap(30), 30);
+        assert_eq!(normalize_fps_cap(120), 0);
+        assert_eq!(normalize_fps_cap(45), 0);
+    }
+
+    #[test]
     fn live_capture_defaults_normalize_and_round_trip() {
         // Legacy JSON missing liveCapture* fields deserializes with safe defaults
         let legacy = r#"{

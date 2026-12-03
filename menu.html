@@ -830,9 +830,10 @@
 
             <div class="setting-row">
               <span class="setting-label" data-i18n="menu.fps_short">帧率上限</span>
-              <div class="seg-control seg-2">
-                <button class="seg-btn active" data-fpscap="0" data-i18n="menu.fps_auto" type="button">60 流畅</button>
-                <button class="seg-btn" data-fpscap="30" data-i18n="menu.fps_eco" type="button">30 省电</button>
+              <div class="seg-control seg-3">
+                <button class="seg-btn active" data-fpscap="0" data-i18n="menu.fps_auto" data-i18n-title="menu.fps_auto_title" title="日常 60 FPS，游戏或 CAD/设计软件前台自动省电 30 FPS" type="button">自动</button>
+                <button class="seg-btn" data-fpscap="60" data-i18n="menu.fps_60" data-i18n-title="menu.fps_60_title" title="始终保持 60 FPS，不因游戏或 CAD/设计软件自动降帧" type="button">60 帧</button>
+                <button class="seg-btn" data-fpscap="30" data-i18n="menu.fps_eco" data-i18n-title="menu.fps_eco_title" title="始终保持 30 FPS 省电模式" type="button">30 帧</button>
               </div>
             </div>
 

@@ -2831,25 +2831,87 @@ pub(crate) fn parse_macos_secure_input_pid(ioreg_output: &str) -> Option<u32> {
     None
 }
 
+/// Apple IOKit `kIOReturnExclusiveAccess` (`iokit_common_err(0x2c5)` = `0xe00002c5`).
+/// Returned by `IOHIDManagerOpen` when another process (such as Karabiner-Elements) holds an
+/// exclusive seize on one matched physical keyboard while non-seized devices still opened cleanly.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) const MACOS_IO_RETURN_EXCLUSIVE_ACCESS: i32 = 0xe000_02c5_u32 as i32;
+
+/// Outcome of calling `IOHIDManagerOpen(mgr, kIOHIDOptionsTypeNone)` on macOS (#212).
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HidManagerOpenDisposition {
+    /// All matched devices opened cleanly (`kIOReturnSuccess`).
+    Opened,
+    /// At least one physical device is exclusively seized by another driver (e.g. Karabiner-Elements),
+    /// while Apple's `IOHIDManager` still marked the manager open for all non-seized devices
+    /// (such as Karabiner's VirtualHIDKeyboard and built-in keyboards). Keep the manager alive
+    /// instead of tearing it down and retrying in a loop.
+    PartialExclusiveAccess,
+    /// Manager failed to open; caller must still call `IOHIDManagerClose` to release any partially
+    /// opened `IOHIDLibUserClient` handles and back off before retrying.
+    Failed,
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn classify_hid_manager_open_result(ret: i32) -> HidManagerOpenDisposition {
+    match ret {
+        0 => HidManagerOpenDisposition::Opened,
+        MACOS_IO_RETURN_EXCLUSIVE_ACCESS => HidManagerOpenDisposition::PartialExclusiveAccess,
+        _ => HidManagerOpenDisposition::Failed,
+    }
+}
+
+/// Capped exponential backoff (seconds) after consecutive macOS `IOHIDManagerOpen` failures or
+/// immediate run-loop exits so KuroCat never hammers `IOServiceOpen` every 2s (#212).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn hid_open_retry_backoff_secs(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 | 1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        5 => 30,
+        _ => 60,
+    }
+}
+
+/// Explicit opt-out (`KUROCAT_MACOS_DISABLE_HID=1|true|yes|on`) to disable the macOS `IOHIDManager`
+/// keyboard channel while keeping `CGEventTap` + `AppKit NSEvent` system keyboard/mouse tracking (#212).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_macos_hid_keyboard_disabled_env(val: Option<&str>) -> bool {
+    val.map(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
+    .unwrap_or(false)
+}
+
 #[cfg(target_os = "macos")]
 pub mod macos_hook {
     use super::{
-        hid_usage_to_vk, parse_macos_secure_input_pid, parse_macos_signing_identity,
-        stale_macos_tcc_services_to_reset, KeySource, RawHookMsg, HOOK_TX, KEY_EVENTS_RECEIVED,
+        classify_hid_manager_open_result, hid_open_retry_backoff_secs, hid_usage_to_vk,
+        is_macos_hid_keyboard_disabled_env, parse_macos_secure_input_pid,
+        parse_macos_signing_identity, stale_macos_tcc_services_to_reset,
+        HidManagerOpenDisposition, KeySource, RawHookMsg, HOOK_TX, KEY_EVENTS_RECEIVED,
     };
     use crate::mac_keycodes::{keyboard_action_vk, macos_keycode_to_vk, modifier_down};
+    use crate::mac_modifier_mapping::{is_remappable_modifier, ModifierPresses};
     use block2::{Block, RcBlock};
     use objc2_app_kit::{
         NSEvent, NSEventMask, NSEventType, NSWorkspace, NSWorkspaceDidWakeNotification,
         NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
     };
     use objc2_foundation::NSNotification;
+    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
     use std::sync::{Once, OnceLock};
     use std::thread::{self, JoinHandle};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use tauri::AppHandle;
 
     type CGEventTapProxy = *mut c_void;
@@ -2925,7 +2987,6 @@ pub mod macos_hook {
     const K_CF_NUMBER_SINT32_TYPE: isize = 3;
 
     const K_IO_HID_OPTIONS_TYPE_NONE: IOOptionBits = 0;
-    const K_IO_RETURN_SUCCESS: IOReturn = 0;
     const K_HID_PAGE_GENERIC_DESKTOP: i32 = 0x01;
     const K_HID_USAGE_GD_KEYBOARD: i32 = 0x06;
     const K_HID_USAGE_GD_KEYPAD: i32 = 0x07;
@@ -3086,6 +3147,8 @@ pub mod macos_hook {
         fn IOHIDValueGetIntegerValue(value: IOHIDValueRef) -> isize;
         fn IOHIDElementGetUsagePage(element: IOHIDElementRef) -> u32;
         fn IOHIDElementGetUsage(element: IOHIDElementRef) -> u32;
+        fn IOHIDElementGetDevice(element: IOHIDElementRef) -> IOHIDDeviceRef;
+        fn IOHIDDeviceGetService(device: IOHIDDeviceRef) -> u32;
     }
 
     #[link(name = "ApplicationServices", kind = "framework")]
@@ -3683,12 +3746,24 @@ pub mod macos_hook {
         HID_DEVICE_COUNT.fetch_add(1, Ordering::AcqRel);
     }
 
+    extern "C" {
+        fn kurocat_mapped_modifier_usage(service: u32, usage: u32) -> u32;
+    }
+
+    thread_local! {
+        static MODIFIER_PRESSES: RefCell<ModifierPresses> = RefCell::default();
+    }
+
     extern "C" fn hid_device_removed_callback(
         _context: *mut c_void,
         _result: IOReturn,
         _sender: *mut c_void,
-        _device: IOHIDDeviceRef,
+        device: IOHIDDeviceRef,
     ) {
+        if !device.is_null() {
+            let service = unsafe { IOHIDDeviceGetService(device) };
+            MODIFIER_PRESSES.with(|keys| keys.borrow_mut().remove_device(service));
+        }
         let _ = HID_DEVICE_COUNT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
             Some(cur.saturating_sub(1))
         });
@@ -3716,15 +3791,34 @@ pub mod macos_hook {
             }
             let page = IOHIDElementGetUsagePage(elem);
             let usage = IOHIDElementGetUsage(elem);
+            let pressed = IOHIDValueGetIntegerValue(value) != 0;
             let mapped = if page == K_HID_PAGE_KEYBOARD_OR_KEYPAD {
-                hid_usage_to_vk(usage)
+                let logical_usage = if is_remappable_modifier(usage) {
+                    let device = IOHIDElementGetDevice(elem);
+                    if device.is_null() {
+                        usage
+                    } else {
+                        let service = IOHIDDeviceGetService(device);
+                        if service == 0 {
+                            usage
+                        } else {
+                            MODIFIER_PRESSES.with(|keys| {
+                                keys.borrow_mut().resolve(service, usage, pressed, || {
+                                    kurocat_mapped_modifier_usage(service, usage)
+                                })
+                            })
+                        }
+                    }
+                } else {
+                    usage
+                };
+                hid_usage_to_vk(logical_usage)
             } else {
                 keyboard_action_vk(page, usage)
             };
             let Some(vk) = mapped else {
                 return;
             };
-            let pressed = IOHIDValueGetIntegerValue(value) != 0;
             if let Some(tx) = HOOK_TX.get() {
                 if pressed {
                     HID_KEY_EVENTS.fetch_add(1, Ordering::Relaxed);
@@ -3868,39 +3962,79 @@ pub mod macos_hook {
         IOHIDManagerScheduleWithRunLoop(mgr, rl, kCFRunLoopCommonModes);
 
         let ret = IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
-        if ret != K_IO_RETURN_SUCCESS {
-            IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
-            IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
-            IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
-            IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
-            CFRelease(mgr as *const c_void);
-            return std::ptr::null_mut();
+        match classify_hid_manager_open_result(ret) {
+            HidManagerOpenDisposition::Opened => mgr,
+            HidManagerOpenDisposition::PartialExclusiveAccess => {
+                // Another driver (e.g. Karabiner-Elements) holds an exclusive seize on one
+                // physical keyboard. Apple's IOHIDManager still keeps all non-seized keyboards
+                // open; do NOT tear down and hammer IOServiceOpen in a retry loop (#212).
+                eprintln!(
+                    "[kurocat] macOS IOHIDManager opened with partial exclusive access (0x{:x}); keeping non-seized keyboards active",
+                    ret as u32
+                );
+                mgr
+            }
+            HidManagerOpenDisposition::Failed => {
+                // Always close the manager even on non-zero return: IOHIDManagerOpen can partially
+                // open some matched HID interfaces before failing on another, and skipping
+                // IOHIDManagerClose leaks IOHIDLibUserClient handles (#212).
+                IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
+                IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
+                IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
+                IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
+                let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
+                CFRelease(mgr as *const c_void);
+                std::ptr::null_mut()
+            }
         }
-        mgr
+    }
+
+    fn sleep_hid_backoff_interruptible(secs: u64) {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if HID_RECONNECT_REQUESTED.load(Ordering::Acquire) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
     }
 
     fn run_hid_loop() {
         initialize_input_permissions();
+        if is_macos_hid_keyboard_disabled_env(std::env::var("KUROCAT_MACOS_DISABLE_HID").ok().as_deref()) {
+            eprintln!(
+                "[kurocat] macOS IOHIDManager keyboard channel disabled via KUROCAT_MACOS_DISABLE_HID; using CGEventTap + AppKit"
+            );
+            return;
+        }
         // A single worker owns the HID manager, even if opening a device is slow.
         // Other notifications can request a reconnect without spawning more workers.
         unsafe {
             let rl = CFRunLoopGetCurrent();
+            let mut consec_failures: u32 = 0;
             loop {
                 HID_RECONNECT_REQUESTED.store(false, Ordering::Release);
                 if !CGPreflightListenEventAccess() {
+                    consec_failures = 0;
                     thread::sleep(Duration::from_secs(2));
                     continue;
                 }
 
                 let mgr = start_hid_keyboard_listener(rl);
                 if mgr.is_null() {
-                    thread::sleep(Duration::from_secs(2));
+                    consec_failures = consec_failures.saturating_add(1);
+                    let wait_secs = hid_open_retry_backoff_secs(consec_failures);
+                    sleep_hid_backoff_interruptible(wait_secs);
                     continue;
                 }
+                let started_at = Instant::now();
+                let mut explicit_reconnect = false;
                 HID_ACTIVE.store(true, Ordering::Release);
-                while !HID_RECONNECT_REQUESTED.swap(false, Ordering::AcqRel)
-                    && CGPreflightListenEventAccess()
-                {
+                while CGPreflightListenEventAccess() {
+                    if HID_RECONNECT_REQUESTED.swap(false, Ordering::AcqRel) {
+                        explicit_reconnect = true;
+                        break;
+                    }
                     if CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2.0, 0)
                         == K_CF_RUN_LOOP_RUN_FINISHED
                     {
@@ -3909,13 +4043,22 @@ pub mod macos_hook {
                 }
                 HID_ACTIVE.store(false, Ordering::Release);
                 HID_DEVICE_COUNT.store(0, Ordering::Release);
+                MODIFIER_PRESSES.with(|keys| *keys.borrow_mut() = ModifierPresses::default());
                 IOHIDManagerRegisterDeviceMatchingCallback(mgr, None, std::ptr::null_mut());
                 IOHIDManagerRegisterDeviceRemovalCallback(mgr, None, std::ptr::null_mut());
                 IOHIDManagerRegisterInputValueCallback(mgr, None, std::ptr::null_mut());
                 IOHIDManagerUnscheduleFromRunLoop(mgr, rl, kCFRunLoopCommonModes);
-                IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
+                let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
                 CFRelease(mgr);
-                thread::sleep(Duration::from_millis(500));
+
+                if explicit_reconnect || started_at.elapsed() >= Duration::from_secs(5) {
+                    consec_failures = 0;
+                    thread::sleep(Duration::from_millis(500));
+                } else {
+                    consec_failures = consec_failures.saturating_add(1);
+                    let wait_secs = hid_open_retry_backoff_secs(consec_failures);
+                    sleep_hid_backoff_interruptible(wait_secs);
+                }
             }
         }
     }
@@ -4621,6 +4764,7 @@ pub mod linux_hook {
         XRecordInterceptProc,
         *mut c_void,
     ) -> c_int;
+    type XRecordDisableContextFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
     type XRecordFreeContextFn = unsafe extern "C" fn(*mut c_void, c_ulong) -> c_int;
     type XRecordFreeDataFn = unsafe extern "C" fn(*mut XRecordInterceptData);
 
@@ -4659,6 +4803,7 @@ pub mod linux_hook {
         alloc_range: XRecordAllocRangeFn,
         create_context: XRecordCreateContextFn,
         enable_context: XRecordEnableContextFn,
+        disable_context: Option<XRecordDisableContextFn>,
         free_context: XRecordFreeContextFn,
         free_data: XRecordFreeDataFn,
     }
@@ -4782,6 +4927,7 @@ pub mod linux_hook {
                     alloc_range: load_sym(lib, b"XRecordAllocRange\0")?,
                     create_context: load_sym(lib, b"XRecordCreateContext\0")?,
                     enable_context: load_sym(lib, b"XRecordEnableContext\0")?,
+                    disable_context: load_sym(lib, b"XRecordDisableContext\0"),
                     free_context: load_sym(lib, b"XRecordFreeContext\0")?,
                     free_data: load_sym(lib, b"XRecordFreeData\0")?,
                 })
@@ -5354,7 +5500,7 @@ pub mod linux_hook {
         }
     }
 
-    fn try_run_xrecord_loop() -> bool {
+    fn try_run_xrecord_loop(upgrade_to_evdev_on_wayland: bool) -> bool {
         let (Some(x11), Some(xrec)) = (x11_api(), xrecord_api()) else {
             return false;
         };
@@ -5405,8 +5551,48 @@ pub mod linux_hook {
             // Flush context creation on control connection before enabling on data connection
             (x11.sync)(ctrl_dpy, 0);
 
+            // On Wayland, if no evdev keyboard was readable at startup (e.g. delayed USB/BT
+            // keyboard attach or udev ACL settling, #208), periodically re-probe so we hot-switch
+            // from restricted XWayland XRecord into full system-wide evdev without restarting.
+            let stop_watch = std::sync::Arc::new(AtomicBool::new(false));
+            if upgrade_to_evdev_on_wayland {
+                if let Some(disable_fn) = xrec.disable_context {
+                    let stop_watch_bg = std::sync::Arc::clone(&stop_watch);
+                    let open_dpy = x11.open_display;
+                    let sync_dpy = x11.sync;
+                    let close_dpy = x11.close_display;
+                    let _ = std::thread::Builder::new()
+                        .name("kuro-wayland-evdev-probe".to_string())
+                        .spawn(move || {
+                            while !stop_watch_bg.load(Ordering::Acquire) {
+                                for _ in 0..25 {
+                                    if stop_watch_bg.load(Ordering::Acquire) {
+                                        return;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(200));
+                                }
+                                if stop_watch_bg.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                if has_readable_evdev_keyboard() {
+                                    // Use a thread-private X11 connection to cancel the server-side
+                                    // XRecordContext cleanly (100% Xlib thread-safe).
+                                    let watch_dpy = open_dpy(std::ptr::null());
+                                    if !watch_dpy.is_null() {
+                                        let _ = disable_fn(watch_dpy, ctx);
+                                        let _ = sync_dpy(watch_dpy, 0);
+                                        let _ = close_dpy(watch_dpy);
+                                    }
+                                    return;
+                                }
+                            }
+                        });
+                }
+            }
+
             // Blocks until context is disabled or display disconnects
             let ok = (xrec.enable_context)(data_dpy, ctx, record_callback, std::ptr::null_mut());
+            stop_watch.store(true, Ordering::Release);
 
             (xrec.free_context)(ctrl_dpy, ctx);
             (x11.close_display)(data_dpy);
@@ -6311,7 +6497,17 @@ pub mod linux_hook {
         let mut consec_failures: u32 = 0;
         let mut last_wake_gen = LINUX_WAKE_GEN.load(Ordering::Acquire);
         loop {
-            if try_run_xrecord_loop() {
+            if on_wayland && has_readable_evdev_keyboard() {
+                WAYLAND_NEEDS_INPUT_GROUP.store(false, Ordering::Relaxed);
+                run_evdev_fallback_loop();
+                return;
+            }
+            if try_run_xrecord_loop(on_wayland) {
+                if on_wayland && has_readable_evdev_keyboard() {
+                    WAYLAND_NEEDS_INPUT_GROUP.store(false, Ordering::Relaxed);
+                    run_evdev_fallback_loop();
+                    return;
+                }
                 // XRecord ran and exited cleanly (e.g. display reset); brief pause before re-attaching
                 consec_failures = 0;
                 backoff_ms = 500;
@@ -6489,6 +6685,71 @@ mod tests {
         assert_eq!(hid_usage_to_vk(0xE7), Some(0x5C)); // RCommand
         assert_eq!(hid_usage_to_vk(0x00), None);
         assert_eq!(hid_usage_to_vk(0x01), None);
+    }
+
+    #[test]
+    fn remapped_hid_modifiers_match_logical_events_without_collapsing_a_chord() {
+        use crate::mac_keycodes::macos_keycode_to_vk;
+        use crate::mac_modifier_mapping::ModifierPresses;
+
+        let mut presses = ModifierPresses::default();
+        let mut dedup = KeyDeduplicator::new();
+        let now = Instant::now();
+        // Left Option -> left Command, left Command -> left Option, Caps -> Esc.
+        let mappings = [(0xe2, 0xe3, 0x37), (0xe3, 0xe2, 0x3a), (0x39, 0x29, 0x35)];
+        for (physical, destination, mac_keycode) in mappings {
+            let resolved = presses.resolve(1, physical, true, || destination);
+            let vk = hid_usage_to_vk(resolved).unwrap();
+            assert_eq!(Some(vk), macos_keycode_to_vk(mac_keycode));
+            assert_eq!(dedup.on_key_down(vk, KeySource::Hid, now), Some(false));
+            assert_eq!(dedup.on_key_down(vk, KeySource::Primary, now), None);
+        }
+        // Command and Option really held together still light both keycaps.
+        assert!(dedup.logical_pressed[0x5b] && dedup.logical_pressed[0xa4]);
+        for (physical, _, _) in mappings {
+            let resolved = presses.resolve(1, physical, false, || unreachable!());
+            let vk = hid_usage_to_vk(resolved).unwrap();
+            assert!(dedup.on_key_up(vk, KeySource::Hid));
+            assert!(!dedup.on_key_up(vk, KeySource::Primary));
+        }
+    }
+
+    #[test]
+    fn macos_hid_open_disposition_keeps_manager_alive_on_exclusive_access_and_backs_off_failures() {
+        assert_eq!(
+            classify_hid_manager_open_result(0),
+            HidManagerOpenDisposition::Opened
+        );
+        // kIOReturnExclusiveAccess (0xe00002c5 / -536870203) from Karabiner-seized keyboards (#212)
+        assert_eq!(MACOS_IO_RETURN_EXCLUSIVE_ACCESS, -536_870_203);
+        assert_eq!(
+            classify_hid_manager_open_result(MACOS_IO_RETURN_EXCLUSIVE_ACCESS),
+            HidManagerOpenDisposition::PartialExclusiveAccess
+        );
+        // kIOReturnNotPermitted (0xe00002e2) and generic errors still fail cleanly
+        assert_eq!(
+            classify_hid_manager_open_result(0xe000_02e2_u32 as i32),
+            HidManagerOpenDisposition::Failed
+        );
+        assert_eq!(
+            classify_hid_manager_open_result(-1),
+            HidManagerOpenDisposition::Failed
+        );
+
+        assert_eq!(hid_open_retry_backoff_secs(1), 2);
+        assert_eq!(hid_open_retry_backoff_secs(2), 4);
+        assert_eq!(hid_open_retry_backoff_secs(3), 8);
+        assert_eq!(hid_open_retry_backoff_secs(4), 16);
+        assert_eq!(hid_open_retry_backoff_secs(5), 30);
+        assert_eq!(hid_open_retry_backoff_secs(10), 60);
+
+        assert!(!is_macos_hid_keyboard_disabled_env(None));
+        assert!(!is_macos_hid_keyboard_disabled_env(Some("")));
+        assert!(!is_macos_hid_keyboard_disabled_env(Some("0")));
+        assert!(!is_macos_hid_keyboard_disabled_env(Some("false")));
+        assert!(is_macos_hid_keyboard_disabled_env(Some("1")));
+        assert!(is_macos_hid_keyboard_disabled_env(Some(" true ")));
+        assert!(is_macos_hid_keyboard_disabled_env(Some("ON")));
     }
 
     #[test]

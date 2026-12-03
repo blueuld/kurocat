@@ -12,6 +12,8 @@ mod input_hook;
 mod linux_webview;
 #[cfg(any(target_os = "macos", test))]
 mod mac_keycodes;
+#[cfg(any(target_os = "macos", test))]
+mod mac_modifier_mapping;
 #[cfg(target_os = "macos")]
 mod macos_window;
 mod mcp;
@@ -1789,6 +1791,9 @@ async fn update_settings(app: AppHandle, mut patch: AppSettings) -> Result<AppSe
         };
         if should_cancel_stage {
             handover_stage::cancel(&app);
+        }
+        if !patch.lao_wu_handover {
+            handover_stage::ensure_canonical_width(&app);
         }
 
         let (
@@ -4408,21 +4413,60 @@ async fn restart_as_admin(app: AppHandle) {
     .await;
 }
 
+/// Detects OS off-screen sentinel coordinates such as Windows minimized (`-32000, -32000`)
+/// or Win7 ULW parked (`-16000, -16000`) so they are never persisted or restored at startup (#214).
+pub(crate) fn is_sentinel_offscreen_pos(x: i32, y: i32) -> bool {
+    x <= -10_000 || y <= -10_000 || x >= 30_000 || y >= 30_000
+}
+
+/// Checks whether a saved pet window rect `[x, x+w] x [y, y+h]` has enough visible overlap
+/// with at least one connected monitor `(mx, my, mw, mh)` to be seen and grabbed by the user (#214).
+/// Preserves legitimate Edge-Peek positions (~35% peeking on-screen) while catching windows left
+/// on unplugged external monitors or corrupted coordinates.
+pub(crate) fn is_window_visible_on_monitors(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    monitors: &[(i32, i32, i32, i32)],
+) -> bool {
+    if is_sentinel_offscreen_pos(x, y) || monitors.is_empty() {
+        return false;
+    }
+    let w = w.max(1);
+    let h = h.max(1);
+    let min_vis_x = (w / 4).clamp(16, 48).min(w);
+    let min_vis_y = (h / 4).clamp(16, 48).min(h);
+    let x1 = i64::from(x) + i64::from(w);
+    let y1 = i64::from(y) + i64::from(h);
+    monitors.iter().any(|&(mx, my, mw, mh)| {
+        if mw <= 0 || mh <= 0 {
+            return false;
+        }
+        let ox = (x1.min(i64::from(mx) + i64::from(mw)) - i64::from(x).max(i64::from(mx))).max(0);
+        let oy = (y1.min(i64::from(my) + i64::from(mh)) - i64::from(y).max(i64::from(my))).max(0);
+        ox >= i64::from(min_vis_x) && oy >= i64::from(min_vis_y)
+    })
+}
+
 #[cfg(windows)]
 fn save_window_pos_inner(app: AppHandle) {
     if win_needs_win7_ulw() {
         if let Some((x, y, _, _)) = win7_layered::get_rect() {
-            windows_display::remember_dragged_position(&app, PhysicalPosition::new(x, y));
+            if !is_sentinel_offscreen_pos(x, y) {
+                windows_display::remember_dragged_position(&app, PhysicalPosition::new(x, y));
+            }
         }
     } else if let Some(position) = app
         .get_webview_window("main")
         .and_then(|win| win.outer_position().ok())
     {
         let ins = bubble_headroom::insets_phys(&app);
-        windows_display::remember_dragged_position(
-            &app,
-            PhysicalPosition::new(position.x + ins.left, position.y + ins.top),
-        );
+        let nx = position.x + ins.left;
+        let ny = position.y + ins.top;
+        if !is_sentinel_offscreen_pos(nx, ny) {
+            windows_display::remember_dragged_position(&app, PhysicalPosition::new(nx, ny));
+        }
     }
 }
 
@@ -4472,11 +4516,15 @@ fn save_window_pos_inner(app: AppHandle) {
         let pos_opt = win.outer_position().ok().map(|p| (p.x, p.y));
         if let Some((x, y)) = pos_opt {
             let ins = bubble_headroom::insets_phys(&app);
-            let state = app.state::<AppState>();
-            let mut s = state.settings.lock().unwrap();
-            s.x = Some(x + ins.left);
-            s.y = Some(y + ins.top);
-            save_settings(&s);
+            let nx = x + ins.left;
+            let ny = y + ins.top;
+            if !is_sentinel_offscreen_pos(nx, ny) {
+                let state = app.state::<AppState>();
+                let mut s = state.settings.lock().unwrap();
+                s.x = Some(nx);
+                s.y = Some(ny);
+                save_settings(&s);
+            }
         }
     }
 }
@@ -9111,7 +9159,7 @@ pub fn run() {
                 let (win_w, win_h) = window_dimensions(&s.keyboard_layout, s.scale);
                 let _ = win.set_size(Size::Logical(LogicalSize::new(win_w, win_h)));
                 #[cfg(not(target_os = "macos"))]
-                let (target_x, target_y, sz) = {
+                let (mut target_x, mut target_y, mut sz) = {
                     let sz = win.outer_size().unwrap_or(tauri::PhysicalSize::new(420, 440));
                     let sf = win.scale_factor().unwrap_or(1.0);
                     let (x, y) = if let (Some(x), Some(y)) = (s.x, s.y) {
@@ -9121,16 +9169,109 @@ pub fn run() {
                     };
                     (x, y, sz)
                 };
-                #[cfg(all(not(windows), not(target_os = "macos")))]
-                let _ = sz;
 
                 #[cfg(windows)]
-                let (target_x, target_y, sz, anchored) = {
-                    match windows_display::initial_placement(&win, &s) {
-                        Some(target) => (target.position.x, target.position.y, target.size, true),
-                        None => (target_x, target_y, sz, false),
+                let anchored = {
+                    if let Some(target) = windows_display::initial_placement(&win, &s) {
+                        target_x = target.position.x;
+                        target_y = target.position.y;
+                        sz = target.size;
+                        true
+                    } else {
+                        // Guard saved free-placement coordinates against off-screen / unplugged
+                        // monitor / minimized (-32000) / Win7 parked (-16000) positions (#214).
+                        let mon_rects: Vec<(i32, i32, i32, i32)> = win
+                            .available_monitors()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|m| {
+                                let mp = m.position();
+                                let ms = m.size();
+                                (mp.x, mp.y, ms.width as i32, ms.height as i32)
+                            })
+                            .collect();
+                        let offscreen = is_sentinel_offscreen_pos(target_x, target_y)
+                            || (!mon_rects.is_empty()
+                                && !is_window_visible_on_monitors(
+                                    target_x,
+                                    target_y,
+                                    sz.width as i32,
+                                    sz.height as i32,
+                                    &mon_rects,
+                                ));
+                        if offscreen {
+                            eprintln!(
+                                "[kurocat] saved startup position ({}, {}) is off-screen; recovering to primary display (#214)",
+                                target_x, target_y
+                            );
+                            let recovered = if let Some(target) =
+                                windows_display::default_primary_placement(&win, &s)
+                            {
+                                target_x = target.position.x;
+                                target_y = target.position.y;
+                                sz = target.size;
+                                true
+                            } else {
+                                let sf = win.scale_factor().unwrap_or(1.0);
+                                let (rx, ry) = default_bottom_right_position(
+                                    sz.width as i32,
+                                    sz.height as i32,
+                                    sf,
+                                );
+                                target_x = rx;
+                                target_y = ry;
+                                false
+                            };
+                            if let Ok(mut guard) = settings_for_setup.lock() {
+                                guard.x = Some(target_x);
+                                guard.y = Some(target_y);
+                                save_settings(&guard);
+                            }
+                            recovered
+                        } else {
+                            false
+                        }
                     }
                 };
+
+                #[cfg(all(not(windows), not(target_os = "macos")))]
+                {
+                    let mon_rects: Vec<(i32, i32, i32, i32)> = win
+                        .available_monitors()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| {
+                            let mp = m.position();
+                            let ms = m.size();
+                            (mp.x, mp.y, ms.width as i32, ms.height as i32)
+                        })
+                        .collect();
+                    let offscreen = is_sentinel_offscreen_pos(target_x, target_y)
+                        || (!mon_rects.is_empty()
+                            && !is_window_visible_on_monitors(
+                                target_x,
+                                target_y,
+                                sz.width as i32,
+                                sz.height as i32,
+                                &mon_rects,
+                            ));
+                    if offscreen {
+                        let sf = win.scale_factor().unwrap_or(1.0);
+                        let (rx, ry) = default_bottom_right_position(
+                            sz.width as i32,
+                            sz.height as i32,
+                            sf,
+                        );
+                        target_x = rx;
+                        target_y = ry;
+                        if let Ok(mut guard) = settings_for_setup.lock() {
+                            guard.x = Some(target_x);
+                            guard.y = Some(target_y);
+                            save_settings(&guard);
+                        }
+                    }
+                    let _ = &mut sz;
+                }
 
                 #[cfg(windows)]
                 win_apply_webview_low_memory(&win);
@@ -10071,6 +10212,28 @@ mod side_menu_layout_tests {
         );
         assert_eq!(super::clamp_linux_drag_pos(640, 320, 420, 440, screen), (640, 320));
         assert_eq!(super::clamp_linux_drag_pos(-200, 300, 147, 154, None), (-200, 300));
+    }
+
+    #[test]
+    fn startup_offscreen_visibility_recovers_missing_pet_while_preserving_edge_peek() {
+        let primary = [(0, 0, 1920, 1080)];
+        let dual = [(0, 0, 1920, 1080), (-1920, 0, 1920, 1080)];
+
+        // Normal on-screen placement
+        assert!(super::is_window_visible_on_monitors(1472, 624, 420, 440, &primary));
+        // Legitimate left/right Edge-Peek (~35% visible on-screen) is preserved
+        assert!(super::is_window_visible_on_monitors(-260, 300, 420, 440, &primary));
+        assert!(super::is_window_visible_on_monitors(1760, 300, 420, 440, &primary));
+        // Secondary left monitor when still connected
+        assert!(super::is_window_visible_on_monitors(-1000, 400, 420, 440, &dual));
+        // Unplugged secondary monitor -> off-screen on primary-only setup (#214)
+        assert!(!super::is_window_visible_on_monitors(-1000, 400, 420, 440, &primary));
+        assert!(!super::is_window_visible_on_monitors(2400, 400, 420, 440, &primary));
+        // Windows minimized (-32000) and Win7 ULW parked (-16000) sentinels are always rejected
+        assert!(super::is_sentinel_offscreen_pos(-32000, -32000));
+        assert!(super::is_sentinel_offscreen_pos(-16000, -16000));
+        assert!(!super::is_window_visible_on_monitors(-32000, -32000, 420, 440, &primary));
+        assert!(!super::is_window_visible_on_monitors(-16000, -16000, 420, 440, &primary));
     }
 
     #[test]

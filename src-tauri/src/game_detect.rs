@@ -1644,7 +1644,6 @@ mod mac_impl {
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const K_CF_NUMBER_SINT32_TYPE: isize = 3;
     const K_IO_HID_OPTIONS_TYPE_NONE: IOOptionBits = 0;
-    const K_IO_RETURN_SUCCESS: IOReturn = 0;
     const K_HID_PAGE_DIGITIZER: i32 = 0x0D;
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -1747,14 +1746,20 @@ mod mac_impl {
                 );
                 if !dict.is_null() {
                     IOHIDManagerSetDeviceMatching(mgr, dict);
-                    if IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE) == K_IO_RETURN_SUCCESS {
+                    let open_ret = IOHIDManagerOpen(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
+                    if !matches!(
+                        crate::input_hook::classify_hid_manager_open_result(open_ret),
+                        crate::input_hook::HidManagerOpenDisposition::Failed
+                    ) {
                         let devs = IOHIDManagerCopyDevices(mgr);
                         if !devs.is_null() {
                             found = CFSetGetCount(devs) > 0;
                             CFRelease(devs);
                         }
-                        let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
                     }
+                    // Always close even if IOHIDManagerOpen returned a partial error so no
+                    // IOHIDLibUserClient handle leaks (#212).
+                    let _ = IOHIDManagerClose(mgr, K_IO_HID_OPTIONS_TYPE_NONE);
                     CFRelease(dict);
                 }
             }
