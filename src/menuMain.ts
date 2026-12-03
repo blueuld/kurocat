@@ -26,6 +26,8 @@ import {
   t,
 } from './i18n';
 
+type InteractionMode = 'lock' | 'fade' | 'off';
+
 interface AppSettings {
   x: number | null;
   y: number | null;
@@ -297,7 +299,8 @@ const obsCardBodyEl = document.getElementById('obs-card-body') as HTMLDivElement
 const obsPortPillEl = document.getElementById('obs-port-pill') as HTMLSpanElement | null;
 const liveCardBodyEl = document.getElementById('live-card-body') as HTMLDivElement | null;
 const btnCheckUpdateEl = document.getElementById('btn-check-update') as HTMLButtonElement | null;
-const lockKbdEl = document.getElementById('lock-kbd') as HTMLElement | null;
+const modeAltHintEl = document.getElementById('mode-alt-hint') as HTMLElement | null;
+const hoverFadeParamsEl = document.getElementById('hover-fade-params') as HTMLElement | null;
 const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HTMLElement | null;
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
 const btnPauseHotkeyClearEl = document.getElementById('btn-pause-hotkey-clear') as HTMLButtonElement | null;
@@ -700,8 +703,26 @@ function syncUI(): void {
   setActiveLocale(settings.language, resolvedBackendLocale);
   applyDomTranslations();
 
-  if (lockKbdEl) {
-    lockKbdEl.textContent = isMacPlatform() ? 'Option' : 'Alt';
+  // 遮挡模式三选一：两个布尔反推单一 UI 状态（理论上互斥，兜底时淡出优先）。
+  const mode: InteractionMode = settings.hoverFade
+    ? 'fade'
+    : settings.clickThroughLocked
+      ? 'lock'
+      : 'off';
+  document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  if (hoverFadeParamsEl) hoverFadeParamsEl.classList.toggle('hidden', mode !== 'fade');
+  if (modeAltHintEl) {
+    const altKey = isMacPlatform() ? 'Option' : 'Alt';
+    if (mode === 'fade') {
+      modeAltHintEl.textContent = t('menu.mode_alt_fade', { alt: altKey });
+    } else if (mode === 'lock') {
+      modeAltHintEl.textContent = t('menu.mode_alt_lock', { alt: altKey });
+    } else {
+      modeAltHintEl.textContent = t('menu.mode_alt_off');
+    }
+    modeAltHintEl.classList.toggle('hidden', mode === 'off');
   }
   const macModPrefix = isMacPlatform() ? '⌥⇧' : 'Alt+Shift+';
   if (emotionHotkeysKbdEl) {
@@ -903,9 +924,6 @@ function syncUI(): void {
   document.querySelectorAll<HTMLButtonElement>('[data-rendermode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.rendermode === renderMode);
   });
-  document.querySelectorAll<HTMLButtonElement>('[data-hoverfade]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.hoverfade === (settings.hoverFade ? '1' : '0'));
-  });
   const delaySlider = document.getElementById('hover-fade-delay') as HTMLInputElement | null;
   const delayValue = document.getElementById('hover-fade-delay-value');
   const opacitySlider = document.getElementById('hover-fade-opacity') as HTMLInputElement | null;
@@ -1024,21 +1042,6 @@ function syncUI(): void {
   if (!updateBusy) {
     renderFooterUpdateState();
   }
-}
-
-let modeConflictTimer: number | null = null;
-
-/** 穿透锁定与悬停淡出互斥时，在菜单窗口内给一条会自己消失的猫咪提示。 */
-function showModeConflictToast(kind: 'fade' | 'lock'): void {
-  const el = document.getElementById('mode-conflict-toast');
-  if (!el) return;
-  el.textContent = kind === 'fade' ? t('menu.mode_conflict_fade') : t('menu.mode_conflict_lock');
-  el.classList.remove('hidden');
-  if (modeConflictTimer !== null) window.clearTimeout(modeConflictTimer);
-  modeConflictTimer = window.setTimeout(() => {
-    el.classList.add('hidden');
-    modeConflictTimer = null;
-  }, 3600);
 }
 
 async function applySettingsPatch(patch: Partial<AppSettings>): Promise<void> {
@@ -1258,7 +1261,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-        '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-statspos], [data-hoverfade]',
+        '[data-action], [data-emotion], [data-treatflavor], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma], [data-statspos], [data-mode]',
     );
     if (!target) return;
 
@@ -1300,14 +1303,13 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const hoverFadeAttr = target.dataset.hoverfade;
-      if (hoverFadeAttr === '1' || hoverFadeAttr === '0') {
-        // 互斥：穿透锁定已开时拒绝开启淡出，保持菜单打开让用户看到提示。
-        if (hoverFadeAttr === '1' && settings.clickThroughLocked) {
-          showModeConflictToast('fade');
-          return;
-        }
-        void applySettingsPatch({ hoverFade: hoverFadeAttr === '1' });
+      const modeAttr = target.dataset.mode as InteractionMode | undefined;
+      if (modeAttr === 'lock' || modeAttr === 'fade' || modeAttr === 'off') {
+        // 三选一：一次 patch 同时写两个布尔，互斥在状态层成立，不再需要点击拦截。
+        void applySettingsPatch({
+          clickThroughLocked: modeAttr === 'lock',
+          hoverFade: modeAttr === 'fade',
+        });
         return;
       }
 
@@ -1429,17 +1431,16 @@ async function bootstrap(): Promise<void> {
         case 'toggle-privacy':
           void applySettingsPatch({ privacyPasswordGuard: !(settings.privacyPasswordGuard !== false) });
           break;
+        case 'toggle-lock':
+          // 顶部快捷锁：只切 lock/off 两态，且必定清掉淡出，保持三选一互斥。
+          void applySettingsPatch({
+            clickThroughLocked: !settings.clickThroughLocked,
+            hoverFade: false,
+          });
+          closeMenu();
+          break;
         case 'toggle-bubbles':
           void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
-          break;
-        case 'toggle-lock':
-          // 互斥：淡出已开时拒绝开启穿透锁定，保持菜单打开让用户看到提示。
-          if (!settings.clickThroughLocked && settings.hoverFade) {
-            showModeConflictToast('lock');
-            break;
-          }
-          void applySettingsPatch({ clickThroughLocked: !settings.clickThroughLocked });
-          closeMenu();
           break;
         case 'toggle-sound':
           void applySettingsPatch({ soundEnabled: !settings.soundEnabled });

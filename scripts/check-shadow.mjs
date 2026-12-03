@@ -211,6 +211,49 @@ if (fs.existsSync(indexHtmlPath)) {
   }
 }
 
+/* ---------- 4. 遮挡模式三选一守卫 ---------- */
+
+const menuHtmlPath = path.join(ROOT, 'menu.html');
+if (fs.existsSync(menuHtmlPath)) {
+  const html = fs.readFileSync(menuHtmlPath, 'utf8');
+  for (const mode of ['lock', 'fade', 'off']) {
+    if (!html.includes(`data-mode="${mode}"`)) problems.push(`menu.html 缺少 data-mode="${mode}" 选项`);
+  }
+  if (!html.includes('id="hover-fade-params"')) problems.push('menu.html 缺少 #hover-fade-params 参数区');
+  if (/data-hoverfade=/.test(html)) problems.push('menu.html 仍有旧的 data-hoverfade 开关，三选一逻辑会失效');
+}
+const menuMainPath = path.join(SRC, 'menuMain.ts');
+if (fs.existsSync(menuMainPath)) {
+  const menuMain = fs.readFileSync(menuMainPath, 'utf8');
+  if (!menuMain.includes("dataset.mode")) problems.push('menuMain.ts 未读取 dataset.mode，三选一点击不会生效');
+  if (!/hoverFadeParamsEl\.classList\.toggle\('hidden'/.test(menuMain)) {
+    problems.push('menuMain.ts 未把参数区显隐绑定到模式，选关/穿透时参数区不会隐藏');
+  }
+  if (/showModeConflictToast/.test(menuMain)) problems.push('menuMain.ts 仍保留旧互斥 toast，三选一后不应再出现');
+}
+
+/* ---------- 5. 字数统计独立卡片守卫 ---------- */
+
+if (fs.existsSync(menuHtmlPath)) {
+  const html = fs.readFileSync(menuHtmlPath, 'utf8');
+  if (!html.includes('id="typing-stats-card"')) {
+    problems.push('menu.html 缺少 #typing-stats-card 独立卡片');
+  }
+  // 统计位置行必须在独立卡内，不能被上游合并塞回 style-card
+  const cardMatch = html.match(/id="typing-stats-card"[\s\S]*?<\/section>/);
+  if (!cardMatch || !cardMatch[0].includes('id="stats-pos-row"')) {
+    problems.push('menu.html #stats-pos-row 不在 #typing-stats-card 内，字数统计又与装扮与画面混在一起');
+  }
+  const styleMatch = html.match(/id="style-card"[\s\S]*?<\/section>/);
+  if (styleMatch && /id="stats-pos-row"/.test(styleMatch[0])) {
+    problems.push('menu.html #stats-pos-row 仍在 #style-card 内，字数统计未拆出');
+  }
+  // 四档位置选项必须齐全
+  for (const pos of ['bottom', 'tl', 'tr', 'hidden']) {
+    if (!html.includes(`data-statspos="${pos}"`)) problems.push(`menu.html 缺少 data-statspos="${pos}" 选项`);
+  }
+}
+
 /* ---------- 输出 ---------- */
 
 if (problems.length) {
@@ -219,4 +262,4 @@ if (problems.length) {
   process.exit(1);
 }
 
-console.log(`[check-shadow] 通过：${files.length} 个 TS 文件无顶层/局部同名遮蔽，菜单滑块绑定正确，主窗口样式入口正确。`);
+console.log(`[check-shadow] 通过：${files.length} 个 TS 文件无顶层/局部同名遮蔽，菜单滑块绑定正确，主窗口样式入口正确，遮挡模式三选一与字数统计独立卡片守卫通过。`);

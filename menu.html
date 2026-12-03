@@ -300,8 +300,16 @@
               </div>
             </div>
 
+          </section>
+
+          <!-- Card: 字数统计（本地补丁，独立于装扮与画面） -->
+          <section class="menu-card" id="typing-stats-card">
+            <div class="card-head">
+              <span class="card-title" data-i18n="menu.section_typing_stats">字数统计</span>
+            </div>
+
             <div class="setting-row" id="stats-pos-row">
-              <span class="setting-label" data-i18n="menu.stats_pos_label">字数统计位置</span>
+              <span class="setting-label" data-i18n="menu.stats_display_pos">显示位置</span>
               <div class="seg-control seg-4">
                 <button class="seg-btn active" data-statspos="bottom" data-i18n="menu.stats_pos_bottom" type="button">键盘下方</button>
                 <button class="seg-btn" data-statspos="tl" data-i18n="menu.stats_pos_tl" type="button">左上角</button>
@@ -693,50 +701,46 @@
                 <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
               </button>
 
-              <button class="toggle-row" data-action="toggle-lock" type="button" role="switch" aria-checked="false" id="sw-lock">
-                <span class="toggle-label-wrap">
-                  <span class="toggle-label" data-i18n="menu.toggle_lock_short">鼠标穿透锁定</span>
-                  <kbd class="kbd-chip" id="lock-kbd">Alt</kbd>
-                </span>
-                <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
-              </button>
             </div>
           </section>
 
-          <!-- Card: 悬停淡出（本地补丁） -->
+          <!-- Card: 遮挡模式（穿透锁定 / 悬停淡出 / 关，三选一；本地补丁） -->
           <section class="menu-card" id="hover-fade-card">
             <div class="card-head">
-              <span class="card-title" data-i18n="menu.hover_fade_label">悬停淡出（让出被遮挡区域）</span>
-              <div class="seg-control seg-2">
-                <button class="seg-btn active" data-hoverfade="1" data-i18n="menu.hover_fade_on" type="button">开</button>
-                <button class="seg-btn" data-hoverfade="0" data-i18n="menu.hover_fade_off" type="button">关</button>
+              <span class="card-title" data-i18n="menu.interaction_mode_title">遮挡模式</span>
+              <div class="seg-control seg-3" id="interaction-mode-seg">
+                <button class="seg-btn" data-mode="lock" data-i18n="menu.mode_lock" type="button">穿透锁定</button>
+                <button class="seg-btn active" data-mode="fade" data-i18n="menu.mode_fade" type="button">悬停淡出</button>
+                <button class="seg-btn" data-mode="off" data-i18n="menu.mode_off" type="button">关</button>
               </div>
             </div>
-            <div class="live-guide-hint" data-i18n="menu.hover_fade_alt_hint">按住 Alt 临时解除淡出</div>
+            <div class="live-guide-hint" id="mode-alt-hint" data-i18n="menu.mode_alt_fade">按住 Alt 临时解除淡出</div>
 
-            <div class="setting-row">
-              <span class="setting-label" data-i18n="menu.hover_fade_delay_label">悬停多久后让位</span>
-              <span class="scale-value-btn" id="hover-fade-delay-value">350 ms</span>
-            </div>
-            <div class="scale-slider-wrap">
-              <input type="range" id="hover-fade-delay" class="scale-slider" min="100" max="1500" step="50" value="350" />
-              <div class="scale-ticks">
-                <span>0.1s</span>
-                <span class="scale-tick-mid">0.35s</span>
-                <span>1.5s</span>
+            <div id="hover-fade-params">
+              <div class="setting-row">
+                <span class="setting-label" data-i18n="menu.hover_fade_delay_label">悬停多久后让位</span>
+                <span class="scale-value-btn" id="hover-fade-delay-value">350 ms</span>
               </div>
-            </div>
+              <div class="scale-slider-wrap">
+                <input type="range" id="hover-fade-delay" class="scale-slider" min="100" max="1500" step="50" value="350" />
+                <div class="scale-ticks">
+                  <span>0.1s</span>
+                  <span class="scale-tick-mid">0.35s</span>
+                  <span>1.5s</span>
+                </div>
+              </div>
 
-            <div class="setting-row">
-              <span class="setting-label" data-i18n="menu.hover_fade_opacity_label">悬停时不透明度</span>
-              <span class="scale-value-btn" id="hover-fade-opacity-value">12%</span>
-            </div>
-            <div class="scale-slider-wrap">
-              <input type="range" id="hover-fade-opacity" class="scale-slider" min="5" max="100" step="5" value="12" />
-              <div class="scale-ticks">
-                <span>5%</span>
-                <span class="scale-tick-mid">12%</span>
-                <span>100%</span>
+              <div class="setting-row">
+                <span class="setting-label" data-i18n="menu.hover_fade_opacity_label">悬停时不透明度</span>
+                <span class="scale-value-btn" id="hover-fade-opacity-value">12%</span>
+              </div>
+              <div class="scale-slider-wrap">
+                <input type="range" id="hover-fade-opacity" class="scale-slider" min="5" max="100" step="5" value="12" />
+                <div class="scale-ticks">
+                  <span>5%</span>
+                  <span class="scale-tick-mid">12%</span>
+                  <span>100%</span>
+                </div>
               </div>
             </div>
           </section>
@@ -990,9 +994,6 @@
           </section>
         </div>
       </div>
-
-      <!-- 互斥提示：穿透锁定与悬停淡出不能同时开启 -->
-      <div id="mode-conflict-toast" class="mode-conflict-toast hidden" role="status" aria-live="polite"></div>
 
       <!-- Fixed Bottom Footer -->
       <div class="tab-footer">
