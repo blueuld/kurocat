@@ -211,25 +211,35 @@ if (fs.existsSync(indexHtmlPath)) {
   }
 }
 
-/* ---------- 4. 遮挡模式三选一守卫 ---------- */
+/* ---------- 4. 遮挡透视四档守卫 ---------- */
 
+// v5.3.2 起改用上游 v5.1.9 的 hover_fade_mode 单一枚举：
+// off / hover（本地补丁：悬停即淡出）/ ctrl / locked。
+// 旧的 data-mode 三选一已移除，不能再要求它存在。
 const menuHtmlPath = path.join(ROOT, 'menu.html');
 if (fs.existsSync(menuHtmlPath)) {
   const html = fs.readFileSync(menuHtmlPath, 'utf8');
-  for (const mode of ['lock', 'fade', 'off']) {
-    if (!html.includes(`data-mode="${mode}"`)) problems.push(`menu.html 缺少 data-mode="${mode}" 选项`);
+  for (const mode of ['off', 'hover', 'ctrl', 'locked']) {
+    if (!html.includes(`data-hoverfade="${mode}"`)) {
+      problems.push(`menu.html 缺少 data-hoverfade="${mode}" 档位`);
+    }
   }
   if (!html.includes('id="hover-fade-params"')) problems.push('menu.html 缺少 #hover-fade-params 参数区');
-  if (/data-hoverfade=/.test(html)) problems.push('menu.html 仍有旧的 data-hoverfade 开关，三选一逻辑会失效');
+  if (/data-mode=/.test(html)) problems.push('menu.html 仍残留旧 data-mode 三选一开关，会与四档枚举冲突');
 }
 const menuMainPath = path.join(SRC, 'menuMain.ts');
 if (fs.existsSync(menuMainPath)) {
   const menuMain = fs.readFileSync(menuMainPath, 'utf8');
-  if (!menuMain.includes("dataset.mode")) problems.push('menuMain.ts 未读取 dataset.mode，三选一点击不会生效');
-  if (!/hoverFadeParamsEl\.classList\.toggle\('hidden'/.test(menuMain)) {
-    problems.push('menuMain.ts 未把参数区显隐绑定到模式，选关/穿透时参数区不会隐藏');
+  if (!menuMain.includes('dataset.hoverfade')) {
+    problems.push('menuMain.ts 未读取 dataset.hoverfade，四档切换不会生效');
   }
-  if (/showModeConflictToast/.test(menuMain)) problems.push('menuMain.ts 仍保留旧互斥 toast，三选一后不应再出现');
+  if (!/hoverFadeMode !== 'hover'/.test(menuMain)) {
+    problems.push('menuMain.ts 未把参数区显隐绑定到 hover_fade_mode，选其他档位时参数区不会隐藏');
+  }
+  if (!/hoverFadeAttr === 'hover'/.test(menuMain)) {
+    problems.push('menuMain.ts 不接受第四档 hover，本地悬停淡出会从菜单消失');
+  }
+  if (/showModeConflictToast/.test(menuMain)) problems.push('menuMain.ts 仍保留旧互斥 toast，四档模式下不应再出现');
 }
 
 /* ---------- 5. 字数统计独立卡片守卫 ---------- */
@@ -262,4 +272,4 @@ if (problems.length) {
   process.exit(1);
 }
 
-console.log(`[check-shadow] 通过：${files.length} 个 TS 文件无顶层/局部同名遮蔽，菜单滑块绑定正确，主窗口样式入口正确，遮挡模式三选一与字数统计独立卡片守卫通过。`);
+console.log(`[check-shadow] 通过：${files.length} 个 TS 文件无顶层/局部同名遮蔽，菜单滑块绑定正确，主窗口样式入口正确，遮挡透视四档与字数统计独立卡片守卫通过。`);
