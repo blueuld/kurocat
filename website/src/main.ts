@@ -7,7 +7,7 @@ import {
 } from '../../src/catEngine';
 import { catAudio } from '../../src/audio';
 import { resolveKeyByVk, type KeyboardLayoutId } from '../../src/keyboardLayout';
-import { BUILTIN_WEB_CATS } from './builtinCats';
+import { BUILTIN_WEB_CATS } from '../../src/builtinCats';
 import {
   KUROCAT_I18N,
   applyStaticI18n,
