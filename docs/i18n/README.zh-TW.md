@@ -265,6 +265,14 @@ KuroCat 單檔原生內建 **Stdio** 與 **本機 Streamable HTTP（`127.0.0.1:2
 
 ---
 
+## ☕ 請作者喝杯咖啡
+
+KuroCat 完全免費開源。小貓都會釣魚了，作者還沒釣到晚飯——如果它陪你度過了愉快的時光，歡迎請作者喝杯咖啡 ☕ 謝謝支持！
+
+<a href="https://buymeacoffee.com/qianyiaikurocat" target="_blank" rel="noopener"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="44" /></a>
+
+---
+
 <details>
 <summary>🛠️ <b>開發者指南：本機原始碼建置 &amp; macOS 發佈簽章</b></summary>
 
