@@ -54,6 +54,7 @@ import {
 } from './wardrobeTypes';
 import type { PlazaCharacter3DInput } from './plazaCharacter3d';
 import {
+  KNITTING_SCARF_TARGET_SECONDS,
   KNITTING_STORAGE_KEY,
   KNITTING_TARGET_SECONDS,
   loadKnittingPersisted,
@@ -799,6 +800,7 @@ const overrideLayout: KeyboardLayoutId | null = isKeyboardLayoutId(overrideLayou
 const overrideOrient = params.get('orient') === 'viewer' ? 'viewer' : params.get('orient') === 'cat' ? 'cat' : null;
 const overrideBubbles = params.has('bubbles') ? params.get('bubbles') !== '0' && params.get('bubbles') !== 'false' : null;
 const overrideHat = params.get('hat')?.trim().toLowerCase() === 'santa' ? 'santa' : null;
+const overrideScarf = params.get('scarf')?.trim() === '1';
 const rawScaleParam = params.get('scale');
 const overrideScale =
   rawScaleParam !== null && Number.isFinite(Number(rawScaleParam))
@@ -899,22 +901,37 @@ function isObsSantaHatActive(): boolean {
   return Boolean(obsKnittingState.santaHatUnlocked && obsKnittingState.wearSantaHat);
 }
 
+function isObsChristmasScarfActive(): boolean {
+  if (overrideScarf) return true;
+  return Boolean(obsKnittingState.christmasScarfUnlocked && obsKnittingState.wearChristmasScarf);
+}
+
 function getEffectiveObsKnittingState(): KnittingPersistedState {
+  let out = obsKnittingState;
   if (overrideHat === 'santa') {
-    return {
-      ...obsKnittingState,
-      totalSeconds: KNITTING_TARGET_SECONDS,
+    out = {
+      ...out,
+      totalSeconds: Math.max(out.totalSeconds, KNITTING_TARGET_SECONDS),
       santaHatUnlocked: true,
       wearSantaHat: true,
     };
   }
-  return obsKnittingState;
+  if (overrideScarf) {
+    out = {
+      ...out,
+      scarfSeconds: Math.max(out.scarfSeconds, KNITTING_SCARF_TARGET_SECONDS),
+      christmasScarfUnlocked: true,
+      wearChristmasScarf: true,
+    };
+  }
+  return out;
 }
 
 function applyObsKnittingState(raw: unknown): void {
   obsKnittingState = mergeKnittingPersisted(obsKnittingState, raw);
   engine3d?.setKnittingState(getEffectiveObsKnittingState());
   engine.setSantaHatVisible(isObsSantaHatActive());
+  engine.setChristmasScarfVisible(isObsChristmasScarfActive());
   if (active3d && engine3d && wardrobeAcc3d) {
     const breedId = getActiveObsBreedId();
     const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
@@ -1346,6 +1363,7 @@ function applyState(): void {
       : rawHeadphonesOn && !hasParts2d;
   engine.setHeadphones(useNative2dHeadset);
   engine.setSantaHatVisible(isObsSantaHatActive());
+  engine.setChristmasScarfVisible(isObsChristmasScarfActive());
   {
     const crown = getObsCrownState();
     engine.setCrownVisible(crown.visible, crown.tier);
@@ -1502,9 +1520,15 @@ async function connectTauriLive(): Promise<void> {
     applyState();
 
     await Promise.all([
-      listen<InputEvent>('kuro-input', (ev) => {
-        if (ev.payload) handleInput(ev.payload);
-      }),
+      // Scope targeted input/gamepad listeners to this Live Capture window label ("live") so
+      // Tauri v2's default EventTarget::Any never receives `app.emit_to("main", ...)` twice.
+      listen<InputEvent>(
+        'kuro-input',
+        (ev) => {
+          if (ev.payload) handleInput(ev.payload);
+        },
+        { target: currentWin.label },
+      ),
       listen<ObsAppSettings & Record<string, unknown>>('kuro-settings', (ev) => {
         if (!ev.payload || typeof ev.payload !== 'object') return;
         fullSettings = { ...ev.payload };
@@ -1549,20 +1573,24 @@ async function connectTauriLive(): Promise<void> {
         tabletActive = typeof parsed === 'boolean' ? parsed : Boolean(parsed?.active);
         applyState();
       }),
-      listen<GamepadInputState>('kuro-gamepad', (ev) => {
-        const p = ev.payload;
-        if (!p) return;
-        const prev = gamepadActive;
-        gamepadActive = Boolean(p.active);
-        if (gamepadActive !== prev) applyState();
-        const breedId = overrideBreed || currentSettings.catBreed || 'black';
-        const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
-        if (computeObsGamepadOn(activeCat)) {
-          obsAgentCompanion.notifyRealUserInput();
-          if (active3d && engine3d) engine3d.onGamepadState(p);
-          else engine.onGamepadState(p);
-        }
-      }),
+      listen<GamepadInputState>(
+        'kuro-gamepad',
+        (ev) => {
+          const p = ev.payload;
+          if (!p) return;
+          const prev = gamepadActive;
+          gamepadActive = Boolean(p.active);
+          if (gamepadActive !== prev) applyState();
+          const breedId = overrideBreed || currentSettings.catBreed || 'black';
+          const activeCat = catList.find((c) => c.id === breedId) ?? catList[0];
+          if (computeObsGamepadOn(activeCat)) {
+            obsAgentCompanion.notifyRealUserInput();
+            if (active3d && engine3d) engine3d.onGamepadState(p);
+            else engine.onGamepadState(p);
+          }
+        },
+        { target: currentWin.label },
+      ),
       listen<AgentCompanionEvent>('kuro-agent-event', (ev) => {
         if (ev.payload) obsAgentCompanion.handleEvent(ev.payload);
       }),

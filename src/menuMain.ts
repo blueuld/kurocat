@@ -55,6 +55,7 @@ import {
   type FishingTreatFlavor,
 } from './fishingTypes';
 import {
+  KNITTING_SCARF_TARGET_SECONDS,
   KNITTING_STORAGE_KEY,
   KNITTING_TARGET_SECONDS,
   loadKnittingPersisted,
@@ -99,6 +100,8 @@ interface AppSettings {
   soundMuted?: boolean;
   expressionHotkeys?: boolean;
   pauseHotkey?: string;
+  desktopHudMode?: 'auto' | 'always' | 'hidden';
+  hudHotkey?: string;
   autostart: boolean;
   autostartAdmin?: boolean;
   catBreed: string;
@@ -293,6 +296,8 @@ let settings: AppSettings = {
   soundMuted: false,
   expressionHotkeys: true,
   pauseHotkey: 'Alt+Shift+P',
+  desktopHudMode: 'auto',
+  hudHotkey: 'Alt+Shift+H',
   autostart: true,
   autostartAdmin: false,
   catBreed: 'black',
@@ -347,7 +352,7 @@ let resolvedBackendLocale: string | null = null;
 let sliderDragging = false;
 let opacitySliderDragging = false;
 let volumeSliderDragging = false;
-let currentAppVersion = '5.3.6';
+let currentAppVersion = '5.3.7';
 let cachedUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 const LAST_MENU_TAB_STORAGE_KEY = 'kurocat_menu_last_tab';
@@ -390,6 +395,8 @@ let displaySelectorState: DisplaySelectorState = {
 };
 let pauseHotkeyStatus: 'active' | 'conflict' | 'disabled' = 'active';
 let recordingPauseHotkey = false;
+let hudHotkeyStatus: 'active' | 'conflict' | 'disabled' = 'active';
+let recordingHudHotkey = false;
 let nameTagComposing = false;
 let nameTagDebounceTimer: number | null = null;
 let lastSyncedTagBreed = '';
@@ -449,6 +456,9 @@ const emotionHotkeysKbdEl = document.getElementById('emotion-hotkeys-kbd') as HT
 const btnPauseHotkeyEl = document.getElementById('btn-pause-hotkey') as HTMLButtonElement | null;
 const btnPauseHotkeyClearEl = document.getElementById('btn-pause-hotkey-clear') as HTMLButtonElement | null;
 const pauseHotkeyHintEl = document.getElementById('pause-hotkey-hint') as HTMLDivElement | null;
+const btnHudHotkeyEl = document.getElementById('btn-hud-hotkey') as HTMLButtonElement | null;
+const btnHudHotkeyClearEl = document.getElementById('btn-hud-hotkey-clear') as HTMLButtonElement | null;
+const hudHotkeyHintEl = document.getElementById('hud-hotkey-hint') as HTMLDivElement | null;
 const nameTagSwitch = document.querySelector<HTMLInputElement>('#nametag-enabled');
 const nameTagRowEl = document.getElementById('nametag-row') as HTMLDivElement | null;
 const nameTagInputEl = document.getElementById('nametag-input') as HTMLInputElement | null;
@@ -466,6 +476,13 @@ const swWearDiamondCrownEl = document.getElementById('sw-wear-diamond-crown') as
 const santaHatRowEl = document.getElementById('santa-hat-row') as HTMLDivElement | null;
 const santaHatRowLabelEl = document.getElementById('santa-hat-row-label') as HTMLSpanElement | null;
 const swWearSantaHatEl = document.getElementById('sw-wear-santa-hat') as HTMLButtonElement | null;
+const christmasScarfRowEl = document.getElementById('christmas-scarf-row') as HTMLDivElement | null;
+const christmasScarfRowLabelEl = document.getElementById(
+  'christmas-scarf-row-label',
+) as HTMLSpanElement | null;
+const swWearChristmasScarfEl = document.getElementById(
+  'sw-wear-christmas-scarf',
+) as HTMLButtonElement | null;
 
 let knittingState: KnittingPersistedState = loadKnittingPersisted();
 const knittingChannel: BroadcastChannel | null =
@@ -516,8 +533,10 @@ function broadcastKnittingState(state: KnittingPersistedState): void {
 
 function syncSantaHatUI(): void {
   const unlocked = Boolean(knittingState.santaHatUnlocked);
+  const scarfUnlocked = Boolean(knittingState.christmasScarfUnlocked);
   const isNaiwa = settings.catBreed === 'naiwa';
-  // Keep the handmade Santa Hat completely hidden (surprise!) until the cat finishes knitting it.
+  const isNonCat = isNonCatBreedId(settings.catBreed);
+  // Keep handmade knitwear completely hidden (surprise!) until the cat finishes knitting each item.
   const label = t('menu.santa_hat_label');
   if (santaHatRowLabelEl) santaHatRowLabelEl.textContent = label;
   if (swWearSantaHatEl) swWearSantaHatEl.setAttribute('aria-label', label);
@@ -528,6 +547,20 @@ function syncSantaHatUI(): void {
   }
   if (swWearSantaHatEl) {
     setToggleSwitch('sw-wear-santa-hat', Boolean(unlocked && knittingState.wearSantaHat));
+  }
+
+  const scarfLabel = t('menu.christmas_scarf_label');
+  if (christmasScarfRowLabelEl) christmasScarfRowLabelEl.textContent = scarfLabel;
+  if (swWearChristmasScarfEl) swWearChristmasScarfEl.setAttribute('aria-label', scarfLabel);
+  if (christmasScarfRowEl) {
+    christmasScarfRowEl.classList.toggle('hidden', !scarfUnlocked || isNonCat);
+    christmasScarfRowEl.title = scarfUnlocked ? t('knitting.scarf_unlock_bubble') : '';
+  }
+  if (swWearChristmasScarfEl) {
+    setToggleSwitch(
+      'sw-wear-christmas-scarf',
+      Boolean(scarfUnlocked && !isNonCat && knittingState.wearChristmasScarf),
+    );
   }
   if (isNaiwa) {
     document
@@ -716,6 +749,36 @@ function renderPauseHotkeyUI(): void {
   }
 }
 
+function renderHudHotkeyUI(): void {
+  const spec = (settings.hudHotkey ?? '').trim();
+  if (btnHudHotkeyEl) {
+    btnHudHotkeyEl.classList.toggle('is-recording', recordingHudHotkey);
+    btnHudHotkeyEl.classList.toggle('is-unset', !recordingHudHotkey && !spec);
+    btnHudHotkeyEl.classList.toggle(
+      'is-conflict',
+      !recordingHudHotkey && Boolean(spec) && hudHotkeyStatus === 'conflict',
+    );
+    if (recordingHudHotkey) {
+      btnHudHotkeyEl.textContent = t('menu.pause_hotkey_recording');
+    } else if (spec) {
+      btnHudHotkeyEl.textContent = isMacPlatform()
+        ? spec.replace(/Ctrl/g, '⌃').replace(/Alt/g, '⌥').replace(/Shift/g, '⇧')
+        : spec;
+    } else {
+      btnHudHotkeyEl.textContent = t('menu.pause_hotkey_unset');
+    }
+  }
+  if (btnHudHotkeyClearEl) {
+    btnHudHotkeyClearEl.classList.toggle('hidden', !spec && !recordingHudHotkey);
+    btnHudHotkeyClearEl.setAttribute('aria-label', t('menu.pause_hotkey_clear'));
+  }
+  if (hudHotkeyHintEl) {
+    const showConflict = !recordingHudHotkey && Boolean(spec) && hudHotkeyStatus === 'conflict';
+    hudHotkeyHintEl.classList.toggle('hidden', !showConflict);
+    hudHotkeyHintEl.textContent = showConflict ? t('menu.pause_hotkey_conflict') : '';
+  }
+}
+
 function formatBreedPillLabel(cat: CatSkinConfig): string {
   const displayName = localizeBreedName(cat.id, cat.name, cat.builtin);
   const fallbackEmoji = cat.id === 'naiwa' ? '🐸' : cat.id === 'dafeiyu' ? '🐳' : '🐱';
@@ -799,10 +862,10 @@ function closeMenu(): void {
 }
 
 function updateScaleSliderVisual(scaleVal: number): void {
-  const pctNum = Math.round(Math.max(20, Math.min(150, scaleVal * 100)));
+  const pctNum = Math.round(Math.max(20, Math.min(200, scaleVal * 100)));
   if (scaleSliderEl) {
     scaleSliderEl.value = String(pctNum);
-    const fillPct = ((pctNum - 20) / (150 - 20)) * 100;
+    const fillPct = ((pctNum - 20) / (200 - 20)) * 100;
     scaleSliderEl.style.setProperty('--pct', `${fillPct.toFixed(1)}%`);
   }
   if (scaleValueEl) {
@@ -865,8 +928,9 @@ function renderBreedPills(): void {
 
   const importedIds = getImportedSkinIds();
   const pinnedFirstIds = getPinnedFirstSkinIds();
-  const hideNaiwa = settings.renderMode === '2d';
-  const visibleAll = hideNaiwa ? catList.filter((c) => c.id !== 'naiwa') : catList;
+  // Keep 3D-only builtin companions (e.g. Naiwa) visible in 2D mode too (#292):
+  // clicking Naiwa automatically switches back to 3D mode instead of making it vanish.
+  const visibleAll = catList;
   const pinnedCats = visibleAll.filter((c) => pinnedFirstIds.has(c.id));
   const regularCats = visibleAll.filter((c) => !importedIds.has(c.id) && !pinnedFirstIds.has(c.id));
   const visibleCats = [...pinnedCats, ...regularCats];
@@ -921,6 +985,15 @@ function renderBreedPills(): void {
     text.className = 'breed-pill-label';
     text.textContent = label;
     btn.appendChild(text);
+
+    if (cat.id === 'naiwa' && settings.renderMode === '2d') {
+      const badge3d = document.createElement('span');
+      badge3d.className = 'breed-3d-tag';
+      badge3d.setAttribute('aria-hidden', 'true');
+      badge3d.textContent = '3D';
+      btn.appendChild(badge3d);
+      btn.title = `${label} (3D)`;
+    }
 
     if (cat.builtin === false) {
       const dot = document.createElement('span');
@@ -1532,6 +1605,13 @@ function syncInteractCollapseUI(): void {
     if (fishingState.diamondCrownUnlocked && fishingState.wearDiamondCrown) extras.push('💎');
     else if (fishingState.crownUnlocked && fishingState.wearCrown) extras.push('👑');
     if (knittingState.santaHatUnlocked && knittingState.wearSantaHat) extras.push('🎅');
+    if (
+      !isNonCatBreedId(settings.catBreed) &&
+      knittingState.christmasScarfUnlocked &&
+      knittingState.wearChristmasScarf
+    ) {
+      extras.push('🧣');
+    }
     styleSummaryPillEl.textContent = extras.join(' ');
     styleSummaryPillEl.classList.toggle('hidden', !interactCollapsed.style || extras.length === 0);
   }
@@ -1565,7 +1645,13 @@ function syncInteractCollapseUI(): void {
         settings.privacyPasswordGuard !== false ? 'menu.summary_privacy_on' : 'menu.summary_privacy_off',
       );
       const fpsLabel = t(
-        settings.fpsCap === 30 ? 'menu.fps_eco' : settings.fpsCap === 60 ? 'menu.fps_60' : 'menu.fps_auto',
+        settings.fpsCap === 30
+          ? 'menu.fps_eco'
+          : settings.fpsCap === 60
+            ? 'menu.fps_60'
+            : settings.fpsCap === 999
+              ? 'menu.fps_uncapped'
+              : 'menu.fps_auto',
       );
       sysSumPrivacyEl.textContent = `${privacyLabel} · ${fpsLabel}`;
       sysSumPrivacyEl.className = 'sys-acc-summary';
@@ -1740,6 +1826,7 @@ function syncUI(): void {
   setToggleSwitch('sw-autostart', settings.autostart);
   setToggleSwitch('sw-autostart-admin', Boolean(settings.autostart && settings.autostartAdmin));
   renderPauseHotkeyUI();
+  renderHudHotkeyUI();
   if (autostartAdminWrapEl) {
     autostartAdminWrapEl.classList.toggle('hidden', !(adminStatus.supported && settings.autostart));
   }
@@ -1864,7 +1951,14 @@ function syncUI(): void {
     btn.classList.toggle('active', btn.dataset.kborient === kbOrient);
   });
 
-  const fpsCap = settings.fpsCap === 30 ? '30' : settings.fpsCap === 60 ? '60' : '0';
+  const fpsCap =
+    settings.fpsCap === 30
+      ? '30'
+      : settings.fpsCap === 60
+        ? '60'
+        : settings.fpsCap === 999
+          ? '999'
+          : '0';
   document.querySelectorAll<HTMLButtonElement>('[data-fpscap]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.fpscap === fpsCap);
   });
@@ -2082,6 +2176,13 @@ function syncUI(): void {
     btn.classList.toggle('active', btn.dataset.hoverfade === hoverFadeMode);
   });
   document.getElementById('hover-fade-params')?.classList.toggle('hidden', hoverFadeMode !== 'hover');
+  const desktopHudMode: 'auto' | 'always' | 'hidden' =
+    settings.desktopHudMode === 'always' || settings.desktopHudMode === 'hidden'
+      ? settings.desktopHudMode
+      : 'auto';
+  document.querySelectorAll<HTMLButtonElement>('[data-hudmode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.hudmode === desktopHudMode);
+  });
   document.getElementById('eye-gaze-row')?.classList.toggle('hidden', isDafeiyu);
   document.getElementById('eye-gaze-divider')?.classList.toggle('hidden', isDafeiyu);
   const gamepadRowEl = document.getElementById('gamepad-row');
@@ -2354,7 +2455,7 @@ async function bootstrap(): Promise<void> {
     }
 
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-statspos], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
+      '[data-action], [data-emotion], [data-treatflavor], [data-fishrule], [data-fishreel], [data-fishplay], [data-breed], [data-rendermode], [data-collar], [data-tagmat], [data-headphonemode], [data-tabletmode], [data-gamepadmode], [data-eyegazemode], [data-hoverfade], [data-hudmode], [data-statspos], [data-kblayout], [data-kborient], [data-pointer], [data-finish], [data-tailmode], [data-fpscap], [data-livechroma]',
     );
     if (!target) return;
 
@@ -2409,8 +2510,10 @@ async function bootstrap(): Promise<void> {
       }
 
       const fpsAttr = target.dataset.fpscap;
-      if (fpsAttr === '0' || fpsAttr === '30' || fpsAttr === '60') {
-        void applySettingsPatch({ fpsCap: fpsAttr === '30' ? 30 : fpsAttr === '60' ? 60 : 0 });
+      if (fpsAttr === '0' || fpsAttr === '30' || fpsAttr === '60' || fpsAttr === '999') {
+        void applySettingsPatch({
+          fpsCap: fpsAttr === '30' ? 30 : fpsAttr === '60' ? 60 : fpsAttr === '999' ? 999 : 0,
+        });
         return;
       }
 
@@ -2462,6 +2565,12 @@ async function bootstrap(): Promise<void> {
         document.querySelectorAll<HTMLButtonElement>('[data-statspos]').forEach((btn) => {
           btn.classList.toggle('active', btn.dataset.statspos === statsPosAttr);
         });
+        return;
+      }
+
+      const hudModeAttr = target.dataset.hudmode;
+      if (hudModeAttr === 'auto' || hudModeAttr === 'always' || hudModeAttr === 'hidden') {
+        void applySettingsPatch({ desktopHudMode: hudModeAttr });
         return;
       }
 
@@ -2804,6 +2913,15 @@ async function bootstrap(): Promise<void> {
               fishingState.wearDiamondCrown = false;
               void sendFishingCommand({ action: 'toggle-diamond-crown', wear: false });
             }
+            broadcastKnittingState(knittingState);
+            syncFishingUI();
+            syncInteractCollapseUI();
+          }
+          break;
+        case 'toggle-wear-christmas-scarf':
+          if (knittingState.christmasScarfUnlocked && !isNonCatBreedId(settings.catBreed)) {
+            const nextWear = !knittingState.wearChristmasScarf;
+            knittingState = { ...knittingState, wearChristmasScarf: nextWear };
             broadcastKnittingState(knittingState);
             syncFishingUI();
             syncInteractCollapseUI();
@@ -3255,6 +3373,28 @@ async function bootstrap(): Promise<void> {
     } else if (qSanta === 'knitting') {
       knittingState = { ...knittingState, totalSeconds: Math.round(KNITTING_TARGET_SECONDS * 0.48), santaHatUnlocked: false, wearSantaHat: false, santaHatBubbleDismissed: false };
     }
+    const qScarf = params.get('scarf');
+    if (qScarf === '1') {
+      knittingState = {
+        ...knittingState,
+        totalSeconds: Math.max(knittingState.totalSeconds, KNITTING_TARGET_SECONDS),
+        santaHatUnlocked: true,
+        scarfSeconds: KNITTING_SCARF_TARGET_SECONDS,
+        christmasScarfUnlocked: true,
+        wearChristmasScarf: true,
+        christmasScarfBubbleDismissed: true,
+      };
+    } else if (qScarf === 'unlocked') {
+      knittingState = {
+        ...knittingState,
+        totalSeconds: Math.max(knittingState.totalSeconds, KNITTING_TARGET_SECONDS),
+        santaHatUnlocked: true,
+        scarfSeconds: KNITTING_SCARF_TARGET_SECONDS,
+        christmasScarfUnlocked: true,
+        wearChristmasScarf: false,
+        christmasScarfBubbleDismissed: true,
+      };
+    }
     const qIng = params.get('ing');
     if (qIng) {
       const [c, s, l] = qIng.split(',').map((v) => Math.max(0, Math.floor(Number(v) || 0)));
@@ -3417,12 +3557,16 @@ async function bootstrap(): Promise<void> {
   }
 
   if (inTauri) {
-    const [isWin7, hkStatus] = await Promise.all([
+    const [isWin7, hkStatus, hudHkStatus] = await Promise.all([
       invoke<boolean>('is_win7_ulw_mode').catch(() => false),
       invoke<string>('get_pause_hotkey_status').catch(() => 'active'),
+      invoke<string>('get_hud_hotkey_status').catch(() => 'active'),
     ]);
     if (hkStatus === 'conflict' || hkStatus === 'disabled' || hkStatus === 'active') {
       pauseHotkeyStatus = hkStatus;
+    }
+    if (hudHkStatus === 'conflict' || hudHkStatus === 'disabled' || hudHkStatus === 'active') {
+      hudHotkeyStatus = hudHkStatus;
     }
     if (isWin7) {
       document.documentElement.classList.add('win7-ulw-mode');
@@ -3443,8 +3587,10 @@ async function bootstrap(): Promise<void> {
   if (btnPauseHotkeyEl) {
     btnPauseHotkeyEl.addEventListener('click', (e) => {
       e.stopPropagation();
+      recordingHudHotkey = false;
       recordingPauseHotkey = !recordingPauseHotkey;
       renderPauseHotkeyUI();
+      renderHudHotkeyUI();
     });
   }
 
@@ -3458,10 +3604,34 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  if (btnHudHotkeyEl) {
+    btnHudHotkeyEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      recordingPauseHotkey = false;
+      recordingHudHotkey = !recordingHudHotkey;
+      renderPauseHotkeyUI();
+      renderHudHotkeyUI();
+    });
+  }
+
+  if (btnHudHotkeyClearEl) {
+    btnHudHotkeyClearEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      recordingHudHotkey = false;
+      hudHotkeyStatus = 'disabled';
+      void applySettingsPatch({ hudHotkey: '' });
+      renderHudHotkeyUI();
+    });
+  }
+
   window.addEventListener('blur', () => {
     if (recordingPauseHotkey) {
       recordingPauseHotkey = false;
       renderPauseHotkeyUI();
+    }
+    if (recordingHudHotkey) {
+      recordingHudHotkey = false;
+      renderHudHotkeyUI();
     }
   });
 
@@ -3489,13 +3659,22 @@ async function bootstrap(): Promise<void> {
       recordingPauseHotkey = false;
       renderPauseHotkeyUI();
     }
+    if (
+      recordingHudHotkey &&
+      e.target instanceof Node &&
+      !btnHudHotkeyEl?.contains(e.target) &&
+      !btnHudHotkeyClearEl?.contains(e.target)
+    ) {
+      recordingHudHotkey = false;
+      renderHudHotkeyUI();
+    }
   });
 
   // Cross-platform browser accelerator blocker (macOS WKWebView & Linux WebKitGTK lack Windows SetAreBrowserAcceleratorKeysEnabled)
   window.addEventListener(
     'keydown',
     (e) => {
-      if (recordingPauseHotkey) return;
+      if (recordingPauseHotkey || recordingHudHotkey) return;
       const k = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
       const isReload = e.key === 'F5' || (mod && k === 'r');
@@ -3529,6 +3708,29 @@ async function bootstrap(): Promise<void> {
         recordingPauseHotkey = false;
         void applySettingsPatch({ pauseHotkey: combo });
         renderPauseHotkeyUI();
+      }
+      return;
+    }
+    if (recordingHudHotkey) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        recordingHudHotkey = false;
+        renderHudHotkeyUI();
+        return;
+      }
+      if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        recordingHudHotkey = false;
+        hudHotkeyStatus = 'disabled';
+        void applySettingsPatch({ hudHotkey: '' });
+        renderHudHotkeyUI();
+        return;
+      }
+      const combo = normalizeKeyboardEventToPauseHotkey(e);
+      if (combo) {
+        recordingHudHotkey = false;
+        void applySettingsPatch({ hudHotkey: combo });
+        renderHudHotkeyUI();
       }
       return;
     }
@@ -3608,13 +3810,13 @@ async function bootstrap(): Promise<void> {
     });
     scaleSliderEl.addEventListener('input', () => {
       sliderDragging = true;
-      const nextScale = Math.max(0.2, Math.min(1.5, Number(scaleSliderEl.value) / 100));
+      const nextScale = Math.max(0.2, Math.min(2.0, Number(scaleSliderEl.value) / 100));
       updateScaleSliderVisual(nextScale);
       void invoke('preview_scale', { scale: nextScale }).catch(() => {});
     });
     const commitSliderScale = () => {
       sliderDragging = false;
-      const nextScale = Math.max(0.2, Math.min(1.5, Number(scaleSliderEl.value) / 100));
+      const nextScale = Math.max(0.2, Math.min(2.0, Number(scaleSliderEl.value) / 100));
       void applySettingsPatch({ scale: nextScale });
     };
     scaleSliderEl.addEventListener('change', commitSliderScale);
@@ -3744,6 +3946,14 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  await listen<string>('kuro-hud-hotkey-status', (ev) => {
+    const st = ev.payload;
+    if (st === 'active' || st === 'conflict' || st === 'disabled') {
+      hudHotkeyStatus = st;
+      renderHudHotkeyUI();
+    }
+  });
+
   await listen<WardrobeState>('kuro-wardrobe', (ev) => {
     if (ev.payload) {
       setInlineWardrobeState(ev.payload);
@@ -3831,6 +4041,7 @@ async function bootstrap(): Promise<void> {
         cachedUpd,
         resolvedLoc,
         hkStatus,
+        hudHkStatus,
         latestRuntime,
         latestDisplays,
         latestFishing,
@@ -3841,6 +4052,7 @@ async function bootstrap(): Promise<void> {
         invoke<UpdateInfo | null>('get_cached_update_info').catch(() => null),
         invoke<string>('get_resolved_locale').catch(() => ''),
         invoke<string>('get_pause_hotkey_status').catch(() => 'active'),
+        invoke<string>('get_hud_hotkey_status').catch(() => 'active'),
         invoke<PetRuntimeStatus>('get_pet_runtime_status').catch(() => petRuntimeStatus),
         invoke<DisplaySelectorState>('get_display_selector_state').catch(
           () => displaySelectorState,
@@ -3862,6 +4074,7 @@ async function bootstrap(): Promise<void> {
         switchTab(shouldStayOnInteractTab() ? 'interact' : activeTab, false);
       }
       recordingPauseHotkey = false;
+      recordingHudHotkey = false;
       nameTagComposing = false;
       if (nameTagDebounceTimer !== null) {
         window.clearTimeout(nameTagDebounceTimer);
@@ -3869,6 +4082,9 @@ async function bootstrap(): Promise<void> {
       }
       if (hkStatus === 'active' || hkStatus === 'conflict' || hkStatus === 'disabled') {
         pauseHotkeyStatus = hkStatus;
+      }
+      if (hudHkStatus === 'active' || hudHkStatus === 'conflict' || hudHkStatus === 'disabled') {
+        hudHotkeyStatus = hudHkStatus;
       }
       if (Array.isArray(latestCats) && latestCats.length > 0) {
         catList = latestCats.filter(

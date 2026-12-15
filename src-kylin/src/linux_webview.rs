@@ -1,5 +1,42 @@
 //! Pure-Rust XShape input silhouette geometry matching `src-tauri/src/linux_webview.rs`.
 
+pub(crate) fn clamp_linux_logical_size(w: f64, h: f64) -> (f64, f64) {
+    let cw = if w.is_finite() {
+        w.clamp(60.0, 8192.0)
+    } else {
+        420.0
+    };
+    let ch = if h.is_finite() {
+        h.clamp(60.0, 8192.0)
+    } else {
+        440.0
+    };
+    (cw, ch)
+}
+
+pub(crate) fn apply_floating_logical_size(
+    window: &tauri::WebviewWindow,
+    w: f64,
+    h: f64,
+) -> tauri::Result<()> {
+    let (cw, ch) = clamp_linux_logical_size(w, h);
+    window.set_logical_size(tauri::LogicalSize::new(cw, ch))
+}
+
+pub(crate) fn apply_floating_physical_size(
+    window: &tauri::WebviewWindow,
+    phys_w: u32,
+    phys_h: u32,
+) -> tauri::Result<()> {
+    let sf = window.scale_factor().unwrap_or(1.0);
+    let safe_sf = if sf.is_finite() && sf > 0.1 { sf } else { 1.0 };
+    apply_floating_logical_size(
+        window,
+        f64::from(phys_w) / safe_sf,
+        f64::from(phys_h) / safe_sf,
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LinuxInputRegionSpec {
     pub win_log_w: i32,
@@ -17,6 +54,7 @@ pub(crate) struct LinuxInputRegionSpec {
     pub right_offset_log: i32,
     pub is_2d_stage: bool,
     pub skill_dock_active: bool,
+    pub skill_dock_rect: Option<(i32, i32, i32, i32)>,
     pub night_lamp_rect: Option<(i32, i32, i32, i32)>,
     pub companion_gift_rect: Option<(i32, i32, i32, i32)>,
     pub picker_rects: Option<[(i32, i32, i32, i32); 3]>,
@@ -189,7 +227,7 @@ pub(crate) fn build_linux_input_region_shape(
     } else {
         let (pet_x0, pet_y0, pet_w_frac, pet_h_frac) = if spec.is_2d_stage {
             let (bw, bh) = crate::base_dimensions(spec.layout);
-            let cur_scale = (f64::from(spec.scale_millis) / 1000.0).clamp(0.20, 1.50);
+            let cur_scale = (f64::from(spec.scale_millis) / 1000.0).clamp(0.20, 2.00);
             let pw = ((bw * cur_scale) / f64::from(win_w)).clamp(0.05, stage_w_frac);
             let ph = ((bh * cur_scale) / f64::from(win_h)).clamp(0.05, stage_h_frac);
             (stage_x0_frac + (stage_w_frac - pw), 1.0 - ph, pw, ph)
@@ -235,15 +273,27 @@ pub(crate) fn build_linux_input_region_shape(
             win_h,
         );
         if spec.skill_dock_active {
-            push_clamped_norm_rect(
-                &mut rects,
-                pet_x0 + 0.14 * pet_w_frac,
-                pet_y0 + 0.87 * pet_h_frac,
-                pet_x0 + 0.86 * pet_w_frac,
-                pet_y0 + 1.0 * pet_h_frac,
-                win_w,
-                win_h,
-            );
+            if let Some((x, y, w, h)) = spec.skill_dock_rect {
+                if w > 0 && h > 0 {
+                    let cx0 = x.clamp(0, win_w);
+                    let cy0 = y.clamp(0, win_h);
+                    let cx1 = (x + w).clamp(cx0, win_w);
+                    let cy1 = (y + h).clamp(cy0, win_h);
+                    if cx1 > cx0 && cy1 > cy0 {
+                        rects.push((cx0, cy0, cx1 - cx0, cy1 - cy0));
+                    }
+                }
+            } else {
+                push_clamped_norm_rect(
+                    &mut rects,
+                    pet_x0 + 0.14 * pet_w_frac,
+                    pet_y0 + 0.87 * pet_h_frac,
+                    pet_x0 + 0.86 * pet_w_frac,
+                    pet_y0 + 1.0 * pet_h_frac,
+                    win_w,
+                    win_h,
+                );
+            }
         }
         for extra in [spec.night_lamp_rect, spec.companion_gift_rect].into_iter().flatten() {
             let (x, y, w, h) = extra;
@@ -328,6 +378,7 @@ mod tests {
             right_offset_log: 0,
             is_2d_stage: false,
             skill_dock_active: false,
+            skill_dock_rect: None,
             night_lamp_rect: None,
             companion_gift_rect: None,
             picker_rects: None,
