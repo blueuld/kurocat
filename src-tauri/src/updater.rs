@@ -12,11 +12,11 @@ const REPO_RELEASES_PAGE: &str = "https://github.com/blueuld/kurocat/releases/la
 const MANIFEST_LATEST: &str =
     "https://github.com/blueuld/kurocat/releases/latest/download/latest.json";
 // 下载候选拼装用的 base（仅作 URL 字符串兜底，真正的下载 URL 来自 Release 资产，
-// 且首个候选恒为 blueuld 的 browser_download_url）。保留官方/CNB base 名字以确保
+// 且首个候选恒为 blueuld 的 browser_download_url）。GH base 亦指向本仓库；保留官方/CNB base 名以确保
 // build_download_candidates 的既有测试字面量不变，不产生网络请求。
 const OFFICIAL_RELEASES_BASE: &str = "https://kurocat.org/releases";
 const CNB_RELEASES_BASE: &str = "https://cnb.cool/kurocat/KuroCat/-/releases/download";
-const GH_RELEASES_BASE: &str = "https://github.com/qianyiai/KuroCat/releases/download";
+const GH_RELEASES_BASE: &str = "https://github.com/blueuld/kurocat/releases/download";
 const FIRST_RUN_MARKER_FILE: &str = ".first-run-pending";
 
 const DOWNLOAD_MIN_SPEED_BYTES_PER_SEC: u64 = 30 * 1024;

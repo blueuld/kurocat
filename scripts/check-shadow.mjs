@@ -225,7 +225,8 @@ if (fs.existsSync(menuHtmlPath)) {
     }
   }
   if (!html.includes('id="hover-fade-params"')) problems.push('menu.html 缺少 #hover-fade-params 参数区');
-  if (/data-mode=/.test(html)) problems.push('menu.html 仍残留旧 data-mode 三选一开关，会与四档枚举冲突');
+  // 只匹配旧 hover-fade 三档控件；上游 v5.2.6 的访客门禁按钮 CSS 也用 data-mode='match-scope'，不能一刀切
+  if (/data-mode=["'](?:off|ctrl|locked)["']/.test(html)) problems.push('menu.html 仍残留旧 data-mode 三选一开关，会与四档枚举冲突');
 }
 const menuMainPath = path.join(SRC, 'menuMain.ts');
 if (fs.existsSync(menuMainPath)) {
