@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter};
@@ -18,6 +18,7 @@ const OFFICIAL_RELEASES_BASE: &str = "https://kurocat.org/releases";
 const CNB_RELEASES_BASE: &str = "https://cnb.cool/kurocat/KuroCat/-/releases/download";
 const GH_RELEASES_BASE: &str = "https://github.com/blueuld/kurocat/releases/download";
 const FIRST_RUN_MARKER_FILE: &str = ".first-run-pending";
+const CLIENT_UID_FILE: &str = ".client-uid";
 
 const DOWNLOAD_MIN_SPEED_BYTES_PER_SEC: u64 = 30 * 1024;
 const DOWNLOAD_SPEED_WINDOW_SECS: u64 = 5;
@@ -32,14 +33,192 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static LATEST_UPDATE_CACHE: OnceLock<Mutex<Option<UpdateInfo>>> = OnceLock::new();
 static PENDING_FIRST_RUN: AtomicBool = AtomicBool::new(false);
+static CLIENT_UID_CACHE: OnceLock<Mutex<String>> = OnceLock::new();
+
+/// Unambiguous 31-char Visit UID alphabet (excludes 0/O/1/I/L; matches `src/visit/visitTypes.ts`).
+const VISIT_UID_ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const VISIT_UID_DIGITS: &[u8] = b"23456789";
+const VISIT_UID_LETTERS: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ";
 
 fn first_run_marker_path() -> PathBuf {
     crate::config::app_data_dir().join(FIRST_RUN_MARKER_FILE)
 }
 
-/// Record a one-shot, zero-ID first-run activation flag for brand-new installations.
+fn normalize_client_uid(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if let Some(body) = upper.strip_prefix("KC-") {
+        if body.len() == 7 && body.bytes().all(|b| VISIT_UID_ALPHABET.contains(&b)) {
+            return Some(upper);
+        }
+        return None;
+    }
+    // Admin-assigned custom vanity UID (e.g. `kuroboss`, `kurocat`): 3..=20 ASCII chars, starts with letter, not `anon-`
+    let lower = trimmed.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    if (3..=20).contains(&bytes.len())
+        && bytes[0].is_ascii_alphabetic()
+        && !lower.starts_with("anon-")
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+    {
+        return Some(lower);
+    }
+    None
+}
+
+/// Generate a pure-random 7-char Visit UID (`KC-7K9M3P2`) matching `src/visit/visitTypes.ts`.
+/// Uses OS/process entropy only (zero hardware identifiers) and guarantees at least 1 digit & 1 letter.
+fn generate_random_client_uid() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::AtomicU64;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let mut seed = Vec::with_capacity(128);
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            let mut buf = [0u8; 32];
+            if f.read_exact(&mut buf).is_ok() {
+                seed.extend_from_slice(&buf);
+            }
+        }
+    }
+    for i in 0u64..8 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u64(i);
+        seed.extend_from_slice(&hasher.finish().to_le_bytes());
+    }
+    if let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        seed.extend_from_slice(&dur.as_nanos().to_le_bytes());
+    }
+    seed.extend_from_slice(&std::process::id().to_le_bytes());
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    seed.extend_from_slice(&seq.to_le_bytes());
+    let stack_addr = (&seq as *const u64) as usize;
+    seed.extend_from_slice(&stack_addr.to_le_bytes());
+
+    let hex = sha256_hex(&seed);
+    let hb = hex.as_bytes();
+    let mut digest = [0u8; 32];
+    for i in 0..32 {
+        let hi = (hb[i * 2] as char).to_digit(16).unwrap_or(0) as u8;
+        let lo = (hb[i * 2 + 1] as char).to_digit(16).unwrap_or(0) as u8;
+        digest[i] = (hi << 4) | lo;
+    }
+
+    let mut chars = [0u8; 7];
+    for i in 0..7 {
+        let v = u16::from_le_bytes([digest[i * 2], digest[i * 2 + 1]]) as usize;
+        chars[i] = VISIT_UID_ALPHABET[v % VISIT_UID_ALPHABET.len()];
+    }
+    if !chars.iter().any(|b| VISIT_UID_DIGITS.contains(b)) {
+        let pos = (digest[14] as usize) % 7;
+        let pick = (digest[15] as usize) % VISIT_UID_DIGITS.len();
+        chars[pos] = VISIT_UID_DIGITS[pick];
+    }
+    if !chars.iter().any(|b| VISIT_UID_LETTERS.contains(b)) {
+        let pos = (digest[16] as usize) % 7;
+        let digit_cnt = chars.iter().filter(|b| VISIT_UID_DIGITS.contains(b)).count();
+        let alt_pos = if VISIT_UID_DIGITS.contains(&chars[pos]) && digit_cnt == 1 {
+            (pos + 1) % 7
+        } else {
+            pos
+        };
+        let pick = (digest[17] as usize) % VISIT_UID_LETTERS.len();
+        chars[alt_pos] = VISIT_UID_LETTERS[pick];
+    }
+    let body = std::str::from_utf8(&chars).unwrap_or("7K9M3P2");
+    format!("KC-{}", body)
+}
+
+fn load_or_create_client_uid_in(dir: &Path) -> String {
+    let path = dir.join(CLIENT_UID_FILE);
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        if let Some(valid) = normalize_client_uid(&existing) {
+            return valid;
+        }
+    }
+    let uid = generate_random_client_uid();
+    let _ = crate::config::write_file_safely(&path, uid.as_bytes());
+    uid
+}
+
+fn client_uid_mutex() -> &'static Mutex<String> {
+    CLIENT_UID_CACHE
+        .get_or_init(|| Mutex::new(load_or_create_client_uid_in(&crate::config::app_data_dir())))
+}
+
+/// Returns the unified Visit/heartbeat UID (`KC-XXXXXXX`) stored under `app_data_dir()`.
+/// Sent only to `kurocat.org/releases/latest.json` for accurate device-level DAU/online dedup.
+fn get_or_create_client_uid() -> String {
+    client_uid_mutex()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn sync_client_uid_in(dir: &Path, cache: &Mutex<String>, preferred_uid: Option<&str>) -> String {
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(valid) = preferred_uid.and_then(normalize_client_uid) {
+        let path = dir.join(CLIENT_UID_FILE);
+        let disk_matches = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| normalize_client_uid(&s))
+            .as_deref()
+            == Some(valid.as_str());
+        if *guard != valid || !disk_matches {
+            *guard = valid.clone();
+            let _ = crate::config::write_file_safely(&path, valid.as_bytes());
+        }
+        return valid;
+    }
+    guard.clone()
+}
+
+/// Synchronize the unified Visit UID (`KC-XXXXXXX`) between frontend localStorage and Rust disk cache:
+/// - If frontend already has a valid `KC-XXXXXXX` (e.g. upgraded from v5.2.6 or reassigned by relay),
+///   Rust adopts and persists it so existing friends & heartbeat share the exact same UID.
+/// - Otherwise returns Rust's persisted `KC-XXXXXXX` so frontend adopts it into localStorage.
+pub fn sync_client_uid(preferred_uid: Option<&str>) -> String {
+    sync_client_uid_in(&crate::config::app_data_dir(), client_uid_mutex(), preferred_uid)
+}
+
+#[cfg(any(windows, test))]
+#[allow(dead_code)]
+fn build_official_latest_headers_win(
+    is_first: bool,
+    client_uid: &str,
+    client_uptime: &str,
+) -> String {
+    let mut hdrs = String::from("Accept: application/json\r\nCache-Control: no-cache\r\n");
+    if is_first {
+        hdrs.push_str("X-KuroCat-First-Run: 1\r\n");
+    }
+    if !client_uid.is_empty() {
+        hdrs.push_str("X-KuroCat-Uid: ");
+        hdrs.push_str(client_uid);
+        hdrs.push_str("\r\n");
+    }
+    if !client_uptime.is_empty() {
+        hdrs.push_str("X-KuroCat-Uptime: ");
+        hdrs.push_str(client_uptime);
+        hdrs.push_str("\r\n");
+    }
+    hdrs
+}
+
+/// Record a one-shot first-run activation flag for brand-new installations and ensure
+/// the persistent anonymous installation UID exists locally.
 /// Existing installations already have `settings.json`, so `is_fresh_install` is false.
 pub fn init_first_run_flag(is_fresh_install: bool) {
+    let _ = get_or_create_client_uid();
     let marker = first_run_marker_path();
     if is_fresh_install {
         if let Some(parent) = marker.parent() {
@@ -1534,6 +1713,39 @@ fn fetch_json_from_url(
 }
 
 #[cfg(windows)]
+pub(crate) fn fetch_bytes_from_url(
+    url: &str,
+    connect_timeout_ms: u32,
+    receive_timeout_ms: u32,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let ua = user_agent_value();
+    let mut body = Vec::with_capacity(64 * 1024);
+    winhttp_client::get_stream(
+        url,
+        &ua,
+        Some("Accept: */*\r\n"),
+        winhttp_client::Timeouts {
+            resolve_ms: connect_timeout_ms as i32,
+            connect_ms: connect_timeout_ms as i32,
+            send_ms: 5_000,
+            receive_ms: receive_timeout_ms as i32,
+        },
+        |chunk| {
+            if body.len() + chunk.len() > max_bytes {
+                return Err(format!("下载内容超过 {} MB 安全上限", (max_bytes / (1024 * 1024)).max(1)));
+            }
+            body.extend_from_slice(chunk);
+            Ok(())
+        },
+    )?;
+    if body.is_empty() {
+        return Err("服务器返回空响应".to_string());
+    }
+    Ok(body)
+}
+
+#[cfg(windows)]
 pub(crate) fn fetch_text_from_url(
     url: &str,
     connect_timeout_ms: u32,
@@ -1630,6 +1842,8 @@ fn fetch_json_from_url(
     connect_secs: &str,
     max_secs: &str,
     first_run_hdr: bool,
+    client_uid: Option<&str>,
+    client_uptime: Option<&str>,
 ) -> Result<String, String> {
     use std::process::Command;
 
@@ -1656,6 +1870,12 @@ fn fetch_json_from_url(
     if first_run_hdr {
         cmd.args(["-H", "X-KuroCat-First-Run: 1"]);
     }
+    if let Some(uid) = client_uid.filter(|u| !u.is_empty()) {
+        cmd.args(["-H", &format!("X-KuroCat-Uid: {}", uid)]);
+    }
+    if let Some(uptime) = client_uptime.filter(|u| !u.is_empty()) {
+        cmd.args(["-H", &format!("X-KuroCat-Uptime: {}", uptime)]);
+    }
     let output = cmd
         .arg(url)
         .output()
@@ -1675,6 +1895,70 @@ fn fetch_json_from_url(
         return Err("更新接口返回空响应".to_string());
     }
     Ok(text)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn fetch_bytes_from_url(
+    url: &str,
+    connect_timeout_ms: u32,
+    receive_timeout_ms: u32,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    use std::process::Command;
+
+    let curl_bin = if cfg!(target_os = "macos") {
+        "/usr/bin/curl"
+    } else {
+        "curl"
+    };
+    let conn_secs = ((connect_timeout_ms as u64 + 999) / 1000).max(2).to_string();
+    let max_secs = (((connect_timeout_ms as u64 + receive_timeout_ms as u64) + 999) / 1000)
+        .max(6)
+        .to_string();
+    let ua_hdr = format!("User-Agent: {}", user_agent_value());
+    let max_bytes_str = max_bytes.to_string();
+
+    let run_once = |bypass_proxy: bool| -> Result<Vec<u8>, String> {
+        let mut cmd = Command::new(curl_bin);
+        cmd.args([
+            "-fsSL",
+            "--connect-timeout",
+            &conn_secs,
+            "--max-time",
+            &max_secs,
+            "--max-filesize",
+            &max_bytes_str,
+            "-H",
+            &ua_hdr,
+            "-H",
+            "Accept: */*",
+        ]);
+        if bypass_proxy {
+            cmd.args(["--noproxy", "*"]);
+        }
+        cmd.args(["--", url]);
+        let output = cmd.output().map_err(|e| format!("无法调用 curl 下载: {}", e))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "下载失败，请检查网络或代理".to_string()
+            } else {
+                format!("下载失败: {}", stderr)
+            });
+        }
+        if output.stdout.is_empty() {
+            return Err("服务器返回空响应".to_string());
+        }
+        if output.stdout.len() > max_bytes {
+            return Err(format!("下载内容超过 {} MB 安全上限", (max_bytes / (1024 * 1024)).max(1)));
+        }
+        Ok(output.stdout)
+    };
+
+    match run_once(false) {
+        Ok(bytes) => Ok(bytes),
+        Err(first_err) => run_once(true).map_err(|_| first_err),
+    }
 }
 
 #[cfg(not(windows))]
@@ -1775,6 +2059,8 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         manifest_conn,
         manifest_max,
         false,
+        None,
+        None,
     ) {
         if serde_json::from_str::<GhRelease>(&text).is_ok() {
             return Ok(text);
@@ -1787,6 +2073,8 @@ fn fetch_latest_release_json(background: bool) -> Result<String, String> {
         gh_conn,
         gh_max,
         false,
+        None,
+        None,
     )
 }
 
@@ -2373,6 +2661,7 @@ fn sleep_interval_with_wake_detect(target_secs: u64) {
     while slept_secs < target_secs {
         let step = (target_secs - slept_secs).min(BG_UPDATE_SLEEP_STEP_SECS).max(1);
         std::thread::sleep(std::time::Duration::from_secs(step));
+        crate::activity_stats::tick_daily_uptime();
         slept_secs = slept_secs.saturating_add(step);
         if let Ok(wall_elapsed) = std::time::SystemTime::now().duration_since(start_wall) {
             if wall_elapsed.as_secs() >= target_secs {
@@ -2639,6 +2928,65 @@ mod tests {
             build_mirror_latest_url("https://kurocat.org/releases/latest.json", true),
             format!("{}?first=1", "https://kurocat.org/releases/latest.json")
         );
+    }
+
+    #[test]
+    fn client_uid_persists_across_reads_and_recovers_from_corrupt_file() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir1 = std::env::temp_dir().join(format!("kurocat_uid_test_1_{}_{}", std::process::id(), stamp));
+        let dir2 = std::env::temp_dir().join(format!("kurocat_uid_test_2_{}_{}", std::process::id(), stamp));
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+
+        let uid1 = load_or_create_client_uid_in(&dir1);
+        assert!(normalize_client_uid(&uid1).as_deref() == Some(uid1.as_str()));
+        let body1 = uid1.strip_prefix("KC-").unwrap();
+        assert_eq!(body1.len(), 7);
+        assert!(body1.bytes().any(|b| VISIT_UID_DIGITS.contains(&b)));
+        assert!(body1.bytes().any(|b| VISIT_UID_LETTERS.contains(&b)));
+        // Reading again returns exact same persisted Visit UID
+        let uid1_again = load_or_create_client_uid_in(&dir1);
+        assert_eq!(uid1, uid1_again);
+        // Lowercase + whitespace in file normalizes cleanly to canonical uppercase KC-XXXXXXX
+        std::fs::write(dir1.join(CLIENT_UID_FILE), format!("  {} \n", uid1.to_ascii_lowercase())).unwrap();
+        assert_eq!(load_or_create_client_uid_in(&dir1), uid1);
+        // Legacy 32-hex or corrupt file regenerates a valid Visit UID
+        std::fs::write(dir1.join(CLIENT_UID_FILE), "0123456789abcdef0123456789abcdef").unwrap();
+        let uid1_recovered = load_or_create_client_uid_in(&dir1);
+        assert!(normalize_client_uid(&uid1_recovered).is_some());
+        assert_ne!(uid1_recovered, uid1);
+        // Frontend Visit UID sync adopts existing localStorage UID & persists to disk
+        let cache = Mutex::new(uid1_recovered.clone());
+        let adopted = sync_client_uid_in(&dir1, &cache, Some("kc-7k9m3p2"));
+        assert_eq!(adopted, "KC-7K9M3P2");
+        assert_eq!(load_or_create_client_uid_in(&dir1), "KC-7K9M3P2");
+        // Sync with None keeps the adopted UID
+        assert_eq!(sync_client_uid_in(&dir1, &cache, None), "KC-7K9M3P2");
+        // Separate installation gets a distinct Visit UID
+        let uid2 = load_or_create_client_uid_in(&dir2);
+        assert_ne!(adopted, uid2);
+
+        let _ = std::fs::remove_dir_all(&dir1);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn official_headers_include_client_uid_and_first_run_cleanly() {
+        let uid = "KC-7K9M3P2";
+        let h0 = build_official_latest_headers_win(false, uid, "142,68");
+        assert!(h0.contains("Accept: application/json\r\n"));
+        assert!(h0.contains("Cache-Control: no-cache\r\n"));
+        assert!(!h0.contains("X-KuroCat-First-Run:"));
+        assert!(h0.contains("X-KuroCat-Uid: KC-7K9M3P2\r\n"));
+        assert!(h0.contains("X-KuroCat-Uptime: 142,68\r\n"));
+
+        let h1 = build_official_latest_headers_win(true, uid, "");
+        assert!(h1.contains("X-KuroCat-First-Run: 1\r\n"));
+        assert!(h1.contains("X-KuroCat-Uid: KC-7K9M3P2\r\n"));
+        assert!(!h1.contains("X-KuroCat-Uptime:"));
     }
 
     #[test]

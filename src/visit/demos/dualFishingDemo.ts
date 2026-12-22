@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import kurocatSailIconUrl from '../../assets/kurocat-sail-icon.webp';
-import { KuroCatEngine3D, type DuoChoreoPose } from '../../catEngine3d';
+import { KuroCatEngine3D, type CustomCharacter3DInput, type DuoChoreoPose } from '../../catEngine3d';
 import {
   createCatchModelsBundle,
   drawCatchMiniIcon,
@@ -14,14 +14,16 @@ import {
   type FishingCatchId,
   type FishingSceneId,
 } from '../../fishingTypes';
+import { COOP_FISH_DESIGN_META } from '../../coopFishProcedural';
 import {
-  COOP_FISH_DESIGN_META,
-  resolveCoopExclusiveUpgrade,
-} from '../../coopFishProcedural';
+  resolveDualFishingVictoryCatch,
+  rollDualFishingBite,
+} from '../../coopFishingLoot';
 import { setActiveLocale } from '../../i18n';
 import { TaperTube3D, clamp, mix, smoothstep } from '../../keyboard3d';
 import {
   DEMO_BREED_OPTIONS,
+  buildCoopAppearanceApplyKey,
   resolveDemoCatSkin,
   type CoopDemoModule,
   type CoopDemoMountContext,
@@ -3982,6 +3984,8 @@ export function createDualFishingDemo(): CoopDemoModule {
   let catBHatRig: AttachedCatHatRig | null = null;
   let accCtrlA: VisitAppearance3DController | null = null;
   let accCtrlB: VisitAppearance3DController | null = null;
+  let lastAppliedAppearanceKeyA = '';
+  let lastAppliedAppearanceKeyB = '';
   let audio: BigBoatFishingAudio | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
@@ -4038,7 +4042,6 @@ export function createDualFishingDemo(): CoopDemoModule {
   let victoryRecordTimer: number | null = null;
   let pendingVictoryRecord: { roundSeq: number; catchId: FishingCatchId; cm: number } | null = null;
   let currentVictoryLogIds: [number, number] | null = null;
-  let lastDesktopRolledCatchId: FishingCatchId | null = null;
   const unlockedCoopDex = new Set<CoopFishingCatchId>();
   let coopDexButtons: HTMLButtonElement[] = [];
   let coopDexCountEl: HTMLElement | null = null;
@@ -6227,20 +6230,36 @@ export function createDualFishingDemo(): CoopDemoModule {
   }
 
   function applyCatAppearanceToBoatEngine(
+    which: 'A' | 'B',
     engine: KuroCatEngine3D | null,
     accCtrl: VisitAppearance3DController | null,
     hatRig: AttachedCatHatRig | null,
     app: VisitCatAppearance | null | undefined,
     overrideCustomParts3D: CustomCatParts2D | null | undefined,
+    overridePlazaCharacter: CustomCharacter3DInput | null | undefined,
     fallbackBreed: string,
     fallbackName: string,
     fallbackCollar: 'blue' | 'pink',
     fallbackMat: 'silver' | 'gold',
   ): void {
     if (!engine) return;
+    const nextKey = buildCoopAppearanceApplyKey(
+      app,
+      overrideCustomParts3D,
+      overridePlazaCharacter,
+      fallbackBreed,
+      fallbackName,
+    );
+    if (which === 'A') {
+      if (nextKey === lastAppliedAppearanceKeyA) return;
+      lastAppliedAppearanceKeyA = nextKey;
+    } else {
+      if (nextKey === lastAppliedAppearanceKeyB) return;
+      lastAppliedAppearanceKeyB = nextKey;
+    }
     // Hide the built-in fishing straw hat when the cat already wears its own head-top gear so two hats never clip.
     if (hatRig) {
-      hatRig.hatGroup.visible = !appearanceHasHeadTopGear(app);
+      hatRig.hatGroup.visible = !overridePlazaCharacter && !appearanceHasHeadTopGear(app);
     }
     const fallbackSkin = resolveDemoCatSkin(fallbackBreed);
     if (accCtrl) {
@@ -6253,6 +6272,7 @@ export function createDualFishingDemo(): CoopDemoModule {
         suppressNeck: false,
         suppressEngineHeadgear: false,
         overrideCustomParts3D: overrideCustomParts3D ?? null,
+        overridePlazaCharacter: overridePlazaCharacter ?? null,
         onOpen3DChanged: (isOpen3d) => {
           if (hatRig) {
             hatRig.hatGroup.visible = !isOpen3d && !appearanceHasHeadTopGear(app);
@@ -6286,22 +6306,26 @@ export function createDualFishingDemo(): CoopDemoModule {
   function applyCatBreeds(): void {
     if (desktopCfg) {
       applyCatAppearanceToBoatEngine(
+        'A',
         catAEngine,
         accCtrlA,
         catAHatRig,
         desktopCfg.hostAppearance,
         desktopCfg.hostCustomParts3D ?? null,
+        desktopCfg.hostPlazaCharacter ?? null,
         desktopCfg.hostBreed || catABreed,
         desktopCfg.hostNick || shortBreedName(catABreed),
         'blue',
         'silver',
       );
       applyCatAppearanceToBoatEngine(
+        'B',
         catBEngine,
         accCtrlB,
         catBHatRig,
         desktopCfg.peerAppearance,
         desktopCfg.peerCustomParts3D ?? null,
+        null,
         desktopCfg.peerBreed || catBBreed,
         desktopCfg.peerNick || shortBreedName(catBBreed),
         'pink',
@@ -6445,17 +6469,6 @@ export function createDualFishingDemo(): CoopDemoModule {
     }
   }
 
-  function pickDesktopCatchId(pool: readonly FishingCatchId[]): FishingCatchId {
-    if (pool.length <= 1) return pool[0];
-    let idx = Math.floor(Math.random() * pool.length);
-    if (pool[idx] === lastDesktopRolledCatchId) {
-      idx = (idx + 1 + Math.floor(Math.random() * (pool.length - 1))) % pool.length;
-    }
-    const picked = pool[idx];
-    lastDesktopRolledCatchId = picked;
-    return picked;
-  }
-
   function playDesktopCastFx(subtle = false): void {
     audio?.unlock();
     audio?.playCast();
@@ -6551,24 +6564,36 @@ export function createDualFishingDemo(): CoopDemoModule {
     currentVictoryLogIds = null;
 
     activeCatchIsRare = isRare;
-    if (isRare) {
-      activeCatchId =
-        remoteCatchId && CATCH_META_MAP[remoteCatchId]
-          ? remoteCatchId
-          : desktopCfg
-            ? pickDesktopCatchId(RARE_CATCH_CYCLE)
-            : RARE_CATCH_CYCLE[rareSeq % RARE_CATCH_CYCLE.length];
+    if (remoteCatchId && CATCH_META_MAP[remoteCatchId]) {
+      activeCatchId = remoteCatchId;
+      if (isRare) {
+        rareSeq += 1;
+        updateNextRareLabel();
+      } else {
+        normalSeq += 1;
+      }
+    } else if (desktopCfg) {
+      const rolled = rollDualFishingBite({
+        mode: fishingMode,
+        sceneId: currentSceneId,
+      });
+      activeCatchId = rolled.catchId;
+      activeCatchIsRare = rolled.isBigBite;
+      if (activeCatchIsRare) {
+        rareSeq += 1;
+        updateNextRareLabel();
+      } else {
+        normalSeq += 1;
+      }
+    } else if (isRare) {
+      activeCatchId = RARE_CATCH_CYCLE[rareSeq % RARE_CATCH_CYCLE.length];
       rareSeq += 1;
       updateNextRareLabel();
     } else {
-      activeCatchId =
-        remoteCatchId && CATCH_META_MAP[remoteCatchId]
-          ? remoteCatchId
-          : desktopCfg
-            ? pickDesktopCatchId(NORMAL_CATCH_CYCLE)
-            : NORMAL_CATCH_CYCLE[normalSeq % NORMAL_CATCH_CYCLE.length];
+      activeCatchId = NORMAL_CATCH_CYCLE[normalSeq % NORMAL_CATCH_CYCLE.length];
       normalSeq += 1;
     }
+    const effectiveRare = activeCatchIsRare;
 
     const meta = CATCH_META_MAP[activeCatchId];
     activeCmA =
@@ -6581,9 +6606,9 @@ export function createDualFishingDemo(): CoopDemoModule {
         : Math.round(meta.minCm + (meta.maxCm - meta.minCm) * (0.35 + Math.random() * 0.58));
 
     const spec = DIFFICULTY_SPECS[fightDifficulty];
-    activeBarH = isRare ? spec.barH : Math.min(0.36, spec.barH + 0.04);
-    activeFishDiff = isRare ? spec.fishDifficulty : Math.max(22, spec.fishDifficulty - 18);
-    activeSwimStyle = isRare
+    activeBarH = effectiveRare ? spec.barH : Math.min(0.36, spec.barH + 0.04);
+    activeFishDiff = effectiveRare ? spec.fishDifficulty : Math.max(22, spec.fishDifficulty - 18);
+    activeSwimStyle = effectiveRare
       ? fightDifficulty === 'storm'
         ? 'erratic'
         : spec.swimStyle
@@ -6598,7 +6623,7 @@ export function createDualFishingDemo(): CoopDemoModule {
 
     if (!fromRemote && desktopCfg?.sendRelay) {
       desktopCfg.sendRelay({
-        t: isRare ? 'v_fish_big_bite' : 'v_fish_normal',
+        t: effectiveRare ? 'v_fish_big_bite' : 'v_fish_normal',
         fightId: activeFightId,
         mode: fishingMode,
         biter: splitActiveBiter === 'A' ? 'B' : 'A',
@@ -6626,7 +6651,7 @@ export function createDualFishingDemo(): CoopDemoModule {
     pendingLendOutDelta = 0;
     radishProgress = spec.startProgress;
     heaveRecoil = 0.22;
-    stageShake = isRare ? 5.5 : 3.0;
+    stageShake = effectiveRare ? 5.5 : 3.0;
     sweatSpawnTimer = 0.22;
     reelTickCooldown = 0;
     fightSplashTimer = 0;
@@ -6634,8 +6659,8 @@ export function createDualFishingDemo(): CoopDemoModule {
     disposeCatchBundle();
 
     boatRollTarget = 0;
-    boatPitchTarget = isRare ? 0.032 : 0.020;
-    boatDipTarget = isRare ? 0.032 : 0.018;
+    boatPitchTarget = effectiveRare ? 0.032 : 0.020;
+    boatDipTarget = effectiveRare ? 0.032 : 0.018;
     reelASpinVel = 24;
     reelBSpinVel = 24;
 
@@ -6646,9 +6671,9 @@ export function createDualFishingDemo(): CoopDemoModule {
           : bobberWorldB
         : sharedBobberWorld;
     spawnWaterRipple(biteBob.x, biteBob.z, 1.7);
-    spawnSplash3D(biteBob, isRare ? 24 : 16, isRare ? '#fde047' : '#d9f5ff', isRare ? 1.25 : 1.0);
-    audio?.playBiteAlert(isRare);
-    audio?.playSplash(isRare);
+    spawnSplash3D(biteBob, effectiveRare ? 24 : 16, effectiveRare ? '#fde047' : '#d9f5ff', effectiveRare ? 1.25 : 1.0);
+    audio?.playBiteAlert(effectiveRare);
+    audio?.playSplash(effectiveRare);
 
     catAEngine?.kickDuoImpulse(-0.18, 0.10, -0.08, -0.06);
     catBEngine?.kickDuoImpulse(-0.18, 0.10, 0.08, 0.06);
@@ -6657,9 +6682,13 @@ export function createDualFishingDemo(): CoopDemoModule {
       alertBannerEl.textContent =
         fishingMode === 'split_assist'
           ? splitActiveBiter === 'A'
-            ? `❗ 左浮漂沉水（${meta.emoji} ${meta.name}）！你控经典绿条，搭档狂按帮拉！`
-            : `❗ 右浮漂沉水（${meta.emoji} ${meta.name}）！搭档控绿条，快狂按 Space 帮拉！`
-          : isRare
+            ? effectiveRare
+              ? '❗❗ 左浮漂猛沉（大鱼上钩）！你控经典绿条，搭档狂按帮拉！'
+              : '❗ 左浮漂沉水！你控经典绿条，搭档狂按帮拉！'
+            : effectiveRare
+              ? '❗❗ 右浮漂猛沉（大鱼上钩）！搭档控绿条，快狂按 Space 帮拉！'
+              : '❗ 右浮漂沉水！搭档控绿条，快狂按 Space 帮拉！'
+          : effectiveRare
             ? '❗❗ 共享浮漂猛沉！双人各自过原版钓鱼判定，双过各得大鱼！！'
             : '❗ 共享浮漂咬钩！双人各自稳住绿条判定，双过各得一条鱼！';
     }
@@ -7462,10 +7491,11 @@ export function createDualFishingDemo(): CoopDemoModule {
     }
 
     // Evaluate live Co-op gameplay milestones ONCE locally unless already locked by peer's authoritative victory!
+    let synergyUpgradedBanner = false;
     if (!fromRemoteVictory && !activeCatchManualLocked && !fightVictoryLockedFromRemote) {
       const syncRatio =
         syncActiveFightSec > 0.4 ? clamp(syncTotalSec / syncActiveFightSec, 0, 1) : 0;
-      const upgraded = resolveCoopExclusiveUpgrade(activeCatchId, {
+      const resolved = resolveDualFishingVictoryCatch(activeCatchId, activeCatchIsRare, {
         mode: fishingMode,
         sceneId: currentSceneId,
         isRare: activeCatchIsRare,
@@ -7475,12 +7505,14 @@ export function createDualFishingDemo(): CoopDemoModule {
         assistMashCount,
         assistPeakPower,
       });
-      if (upgraded && upgraded !== activeCatchId && CATCH_META_MAP[upgraded]) {
-        activeCatchId = upgraded;
-        const um = CATCH_META_MAP[upgraded];
-        activeCmA = Math.round(um.minCm + (um.maxCm - um.minCm) * (0.4 + Math.random() * 0.55));
-        activeCmB = Math.round(um.minCm + (um.maxCm - um.minCm) * (0.4 + Math.random() * 0.55));
+      if (resolved.catchId !== activeCatchId && CATCH_META_MAP[resolved.catchId]) {
+        activeCatchId = resolved.catchId;
+        const um = CATCH_META_MAP[resolved.catchId];
+        activeCmA = Math.round(um.minCm + (um.maxCm - um.minCm) * (0.35 + Math.random() * 0.58));
+        activeCmB = Math.round(um.minCm + (um.maxCm - um.minCm) * (0.35 + Math.random() * 0.58));
       }
+      activeCatchIsRare = resolved.isRare;
+      synergyUpgradedBanner = resolved.upgradedBySynergy;
       if (desktopCfg?.sendRelay) {
         desktopCfg.sendRelay({
           t: 'v_fish_victory',
@@ -7560,6 +7592,9 @@ export function createDualFishingDemo(): CoopDemoModule {
     const callB = desktopCfg ? getCatBDisplayName() : '右猫';
     spawnCallout(stageW * 0.34, stageH * 0.36, `${meta.emoji} ${callA} +1 (${activeCmA}cm)`, '#d8f85a', 1.06);
     spawnCallout(stageW * 0.66, stageH * 0.36, `${meta.emoji} ${callB} +1 (${activeCmB}cm)`, '#fde047', 1.06);
+    if (synergyUpgradedBanner) {
+      spawnCallout(stageW * 0.5, stageH * 0.24, '✨ 默契升阶！', '#fde047', 1.16);
+    }
 
     for (const eng of [catAEngine, catBEngine]) {
       if (!eng) continue;
@@ -9025,9 +9060,12 @@ export function createDualFishingDemo(): CoopDemoModule {
 
           if (desktopCastWaitIsCaster) {
             if (desktopCastWaitElapsed >= desktopCastWaitTargetSec) {
-              const isRare = Math.random() < 0.45;
+              const biteRoll = rollDualFishingBite({
+                mode: fishingMode,
+                sceneId: currentSceneId,
+              });
               clearDesktopCastWait(false);
-              startDualBite(isRare, false);
+              startDualBite(biteRoll.isBigBite, false, biteRoll.catchId);
             }
           } else if (desktopCastWaitElapsed >= desktopCastWaitTargetSec + 3.5) {
             // Safety grace expired without remote bite packet — Guest fallback triggers a fresh cast so neither side ever stalls!
@@ -10513,6 +10551,8 @@ export function createDualFishingDemo(): CoopDemoModule {
         setupCatEngineForBoat(catBEngine, 'B');
         catBHatRig = attachStrawHatToCat(catBEngine, 'mate');
         accCtrlB = new VisitAppearance3DController(catBEngine);
+        lastAppliedAppearanceKeyA = '';
+        lastAppliedAppearanceKeyB = '';
 
         desktopCfg?.onLoadingProgress?.('正在架设双竿浮漂与渔具…', 0.88);
         if (!(await waitAfterPaint(gen))) return;
@@ -10748,6 +10788,8 @@ export function createDualFishingDemo(): CoopDemoModule {
     catBEngine = null;
     catAHatRig = null;
     catBHatRig = null;
+    lastAppliedAppearanceKeyA = '';
+    lastAppliedAppearanceKeyB = '';
 
     // 2. Cleanly dispose sail icon image/canvas, catchBundle, dual rods, & BOTH 3D scenes/renderers
     if (sailIconImg) {
@@ -11160,6 +11202,7 @@ export function createDualFishingDemo(): CoopDemoModule {
     peerApp: VisitCatAppearance | null,
     hostCustomParts3D?: CustomCatParts2D | null,
     peerCustomParts3D?: CustomCatParts2D | null,
+    hostPlazaCharacter?: CustomCharacter3DInput | null,
   ): void {
     if (!desktopCfg || !mounted) return;
     const nextHostBreed = hostApp?.skin?.id || desktopCfg.hostBreed;
@@ -11172,6 +11215,7 @@ export function createDualFishingDemo(): CoopDemoModule {
       peerBreed: nextPeerBreed,
       ...(hostCustomParts3D !== undefined ? { hostCustomParts3D } : {}),
       ...(peerCustomParts3D !== undefined ? { peerCustomParts3D } : {}),
+      ...(hostPlazaCharacter !== undefined ? { hostPlazaCharacter } : {}),
     };
     catABreed = nextHostBreed || catABreed;
     catBBreed = nextPeerBreed || catBBreed;

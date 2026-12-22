@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit, emitTo, listen } from '@tauri-apps/api/event';
 import { catAudio } from '../audio';
+import { copyTextToClipboard } from '../clipboardText';
 import { BUILTIN_WEB_CATS } from '../builtinCats';
 import { KuroCatEngine3D } from '../catEngine3d';
 import { disposeCatDeskOccluderCache, setCatDeskRenderMode } from '../core/catRigPort';
@@ -19,6 +20,11 @@ import type {
 import { ScoreChunkAssembler, sendCustomPieceInChunks } from './scoreSync';
 import { SkinPartsChunkAssembler, sendCustomPartsInChunks } from './skinPartsSync';
 import {
+  centerSquareFromDirectHeadCapture,
+  cropHeadPortraitFromDataUrl,
+  trimVerticalArmSpriteFromDataUrl,
+} from './headPortrait';
+import {
   GuestCompanionStage,
   computeCatVisualBounds,
   computeHostStackCrownMetrics,
@@ -28,6 +34,22 @@ import {
   clearVisitPlazaSkinCache,
 } from './visitAccessories3d';
 import { KuroVisitClient } from './visitClient';
+import {
+  VISIT_CHAT_HISTORY_UPDATED_EVENT,
+  VISIT_CHAT_MAX_PER_PEER,
+  appendVisitChatBatch,
+  appendVisitChatRecord,
+  clearVisitChatHistory,
+  createVisitChatRecordId,
+  formatVisitChatTime,
+  listVisitChatHistory,
+  setVisitChatHistoryEnabled,
+  updateVisitChatRecordText,
+  type VisitChatDirection,
+  type VisitChatHistoryUpdatedEvent,
+  type VisitChatKind,
+  type VisitChatRecord,
+} from './visitChatHistory';
 import {
   TREAT_FLAVOR_META,
   VisitYarnBallController,
@@ -50,7 +72,9 @@ import {
   VISIT_GUEST_EVENT_SYNC,
   VISIT_GUEST_PROP_META,
   VISIT_MATCH_VIBE_META,
+  getVisitMatchVibeMeta,
   VISIT_STRANGER_PRESETS,
+  type VisitMatchLobbyStats,
   getOrCreateVisitToken,
   getOrCreateVisitUid,
   getRecentFriends,
@@ -67,6 +91,7 @@ import {
   resolveFriendDisplayName,
   saveVisitBreed,
   saveVisitDoorPolicy,
+  isCanonicalOwnUid,
   saveVisitGuestProp,
   saveVisitNick,
   saveVisitUid,
@@ -79,6 +104,7 @@ import {
   type VisitConnectionStatus,
   type VisitCoopGameId,
   type VisitDoorPolicy,
+  type VisitFriendExchangeState,
   type VisitGameInvite,
   type VisitGuestActionPayload,
   type VisitGuestDockMode,
@@ -125,6 +151,8 @@ export interface DesktopVisitHostApi {
     applyRemoteTap: (zone: 'head' | 'body' | 'nose' | 'tail') => void;
     triggerTailPokeDemo: () => void;
     triggerBoopDemo: () => void;
+    captureCharacterFrameNoDeskDataUrl?: () => string | null;
+    captureArmPawDataUrl?: (side?: 'left' | 'right') => string | null;
   } | null;
   getKeyboardOrientation?: () => 'cat' | 'viewer';
   isPianoActive: () => boolean;
@@ -148,6 +176,18 @@ export interface DesktopVisitHostApi {
     peerAppearance: VisitCatAppearance | null,
   ) => void;
   onRemotePianoMessage: (msg: Record<string, unknown>) => void;
+  onRemotePluginMessage?: (msg: Record<string, unknown>) => void;
+  onPluginRelayError?: (code: string, msg: string) => void;
+}
+
+interface PendingPluginInvite {
+  fromUid: string;
+  fromNick: string;
+  pluginId: string;
+  skillCode: string;
+  skillName: string;
+  version: string;
+  installed: boolean;
 }
 
 const GUEST_CO_VKS = [0x51, 0x57, 0x45, 0x52, 0x54, 0x41, 0x53, 0x44, 0x46, 0x47, 0x5a, 0x58, 0x43, 0x56];
@@ -293,7 +333,7 @@ interface PianoPickerCatalogItem {
   sourceKind?: 'mcp' | 'local';
 }
 
-type OutgoingInviteKind = 'piano' | 'fishing' | 'cafe';
+type OutgoingInviteKind = 'piano' | 'fishing' | 'cafe' | 'plugin';
 type OutgoingBarKind = 'knock' | OutgoingInviteKind;
 
 interface OutgoingInviteState {
@@ -301,12 +341,14 @@ interface OutgoingInviteState {
   title: string;
   peerNick: string;
   songTitle?: string;
+  pluginId?: string;
   sentAt: number;
 }
 
 interface ActiveOutgoingBarState {
   kind: OutgoingBarKind;
   peerNick: string;
+  title?: string;
   songTitle?: string;
   targetUid?: string;
 }
@@ -406,9 +448,9 @@ function buildPianoPickerCatalog(backendPieces: readonly ImportedPianoPiece[] = 
     items.push({
       key: bp.customId,
       title: (bp.title || bp.customId).trim(),
-      sub: (bp.composer || '我的曲库乐谱').trim(),
+      sub: (bp.composer || (bp.backendSource === 'local' ? '本地导入乐谱' : '我的曲库乐谱')).trim(),
       isCustom: true,
-      sourceKind: 'mcp',
+      sourceKind: bp.backendSource === 'local' ? 'local' : 'mcp',
     });
   }
   const customPieces = loadStoredCustomPianoPieces();
@@ -444,7 +486,14 @@ function buildPianoPickerCatalog(backendPieces: readonly ImportedPianoPiece[] = 
 function sanitizeShortCode(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().toUpperCase();
-  if (trimmed === 'KC-CUSTOM' || trimmed.length < 4 || trimmed.length > 24 || trimmed.startsWith('KCAT')) {
+  if (
+    trimmed === 'KC-CUSTOM' ||
+    trimmed === 'KC3D-CUSTOM' ||
+    trimmed === 'KC2D-CUSTOM' ||
+    trimmed.length < 4 ||
+    trimmed.length > 24 ||
+    trimmed.startsWith('KCAT')
+  ) {
     return undefined;
   }
   return /^[A-Z0-9-]+$/.test(trimmed) ? trimmed : undefined;
@@ -544,6 +593,7 @@ function sanitizeIncomingAppearance(raw: unknown): VisitCatAppearance | null {
     santaHat: Boolean(obj.santaHat),
     christmasScarf: Boolean(obj.christmasScarf),
     hasCustomParts3D: Boolean(obj.hasCustomParts3D),
+    ...(obj.hasOpen3D ? { hasOpen3D: true } : {}),
     ...(obj.hasSprite2D ? { hasSprite2D: true } : {}),
     ...(obj.renderMode === '2d' || obj.renderMode === '3d' ? { renderMode: obj.renderMode } : {}),
     ...(crown ? { crown } : {}),
@@ -582,7 +632,16 @@ export class DesktopVisitManager {
   private stackRideResyncTimer: number | null = null;
   private stackRideLastSent: VisitGuestRidePayload = { active: false, dx: 0, dy: 0, roll: 0, tiltZ: 0 };
   private stackRideLastEmitMs = 0;
-  private readonly pendingGuestCaptures = new Map<string, (url: string | null) => void>();
+  private readonly pendingGuestCaptures = new Map<
+    string,
+    (res: {
+      dataUrl: string | null;
+      headDataUrl: string | null;
+      pawDataUrl: string | null;
+      alreadyProcessed?: boolean;
+    }) => void
+  >();
+  private guestSkinReadyTimer: number | null = null;
   private peekSide: 'left' | 'right' = 'right';
   private pendingKnock: VisitIncomingKnock | null = null;
   private outgoingKnock: VisitOutgoingKnock | null = null;
@@ -591,6 +650,15 @@ export class DesktopVisitManager {
   private friendsCheckTimer: number | null = null;
   private pendingPianoInvite: VisitPianoInvite | null = null;
   private pendingGameInvite: VisitGameInvite | null = null;
+  private pendingPluginInvite: PendingPluginInvite | null = null;
+  private pluginInviteSeq = 0;
+  private peerSkillPoseWatchdog: number | null = null;
+  private autoJoinedPlugin: { id: string; at: number } | null = null;
+  private outgoingPluginInvite: { id: string; at: number } | null = null;
+  private cachedSelfPortraitDataUrl: string | null = null;
+  private cachedPeerPortraitDataUrl: string | null = null;
+  private cachedSelfPawDataUrl: string | null = null;
+  private cachedPeerPawDataUrl: string | null = null;
   private pendingFriendReqCard: VisitIncomingFriendRequest | null = null;
   private outgoingInvite: OutgoingInviteState | null = null;
   private room: VisitRoomState | null = null;
@@ -662,7 +730,10 @@ export class DesktopVisitManager {
   private readonly lastSkinPartsUploadAt = new Map<string, number>();
   private lastSentAppearanceKey = '';
   private lastSentPlazaShortCode = '';
+  private lastSkinSentAtMs = 0;
   private appearanceSendTimer: number | null = null;
+  private joinAppearanceResendTimer: number | null = null;
+  private lastEmbeddedGuestAppearanceKey = '';
   private layerResizeObserver: ResizeObserver | null = null;
   private readonly handleWindowResize = (): void => {
     this.onStageResized();
@@ -696,6 +767,52 @@ export class DesktopVisitManager {
   private lastHitRectKey = '';
   private hitRectSyncRaf = 0;
   private chatOpen = false;
+  private coopChatOpen = false;
+  private chatHistoryEnabled = true;
+  private currentChatRecords: VisitChatRecord[] = [];
+  private unreadChatCount = 0;
+  private lastOutgoingBubbleRecordId: string | null = null;
+  private lastOutgoingNoteRecordId: string | null = null;
+  private chatClearConfirmUntil = 0;
+  private chatClearConfirmTimer: number | null = null;
+  private chatHistoryLoadSeq = 0;
+  private chatHistoryUnlisten: (() => void) | null = null;
+  private chatHistoryMetaEl: HTMLElement | null = null;
+  private chatHistoryListEl: HTMLElement | null = null;
+  private btnChatSaveToggleEl: HTMLButtonElement | null = null;
+  private btnChatClearEl: HTMLButtonElement | null = null;
+  private btnChatCloseEl: HTMLButtonElement | null = null;
+  private chatPillBadgeEl: HTMLElement | null = null;
+  private coopChatHistoryMetaEl: HTMLElement | null = null;
+  private coopChatHistoryListEl: HTMLElement | null = null;
+  private btnCoopChatSaveToggleEl: HTMLButtonElement | null = null;
+  private btnCoopChatClearEl: HTMLButtonElement | null = null;
+  private coopChatBadgeEl: HTMLElement | null = null;
+  private uidFriendReqSentRoomId: string | null = null;
+  private coopSocialDockEl: HTMLElement | null = null;
+  private coopSocialInlineSlotEl: HTMLElement | null = null;
+  private coopBubbleFeedEl: HTMLElement | null = null;
+  private coopFriendReqToastEl: HTMLElement | null = null;
+  private coopFriendReqTextEl: HTMLElement | null = null;
+  private coopChatPopoverEl: HTMLElement | null = null;
+  private coopPresetWrapEl: HTMLElement | null = null;
+  private coopFreeRowEl: HTMLElement | null = null;
+  private coopChatInputEl: HTMLInputElement | null = null;
+  private btnCoopChatEl: HTMLButtonElement | null = null;
+  private btnCoopFriendEl: HTMLButtonElement | null = null;
+  private btnCoopPopoverReqFriendEl: HTMLButtonElement | null = null;
+  private readonly handleDeskChatOutsidePointerDown = (e: PointerEvent): void => {
+    if (!this.chatOpen) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest('#visit-chat-popover') || t.closest('#btn-visit-pill-chat'))) return;
+    this.toggleChatPopover(false);
+  };
+  private readonly handleCoopSocialOutsidePointerDown = (e: PointerEvent): void => {
+    if (!this.coopChatOpen) return;
+    const t = e.target as HTMLElement | null;
+    if (t && (t.closest('#visit-coop-social-dock') || t.closest('#visit-coop-social-inline'))) return;
+    this.toggleCoopChatPopover(false);
+  };
   private toysOpen = false;
   private noteOpen = false;
   private poseOpen = false;
@@ -741,6 +858,7 @@ export class DesktopVisitManager {
   private matching = false;
   private matchVibe: VisitMatchVibe = 'any';
   private matchQueueSize = 0;
+  private matchLobbyStats: VisitMatchLobbyStats | null = null;
 
   constructor(private readonly host: DesktopVisitHostApi) {
     this.myBreed = host.getHostBreed() || 'black';
@@ -784,6 +902,12 @@ export class DesktopVisitManager {
     this.posePopoverEl = document.getElementById('visit-pose-popover') as HTMLElement;
     this.propPopoverEl = document.getElementById('visit-prop-popover') as HTMLElement;
     this.chatPopoverEl = document.getElementById('visit-chat-popover') as HTMLElement;
+    this.chatHistoryMetaEl = document.getElementById('visit-chat-history-meta');
+    this.chatHistoryListEl = document.getElementById('visit-chat-history-list');
+    this.btnChatSaveToggleEl = document.getElementById('btn-visit-chat-save-toggle') as HTMLButtonElement | null;
+    this.btnChatClearEl = document.getElementById('btn-visit-chat-clear') as HTMLButtonElement | null;
+    this.btnChatCloseEl = document.getElementById('btn-visit-chat-close') as HTMLButtonElement | null;
+    this.chatPillBadgeEl = document.getElementById('visit-pill-chat-badge');
     this.chatPresetWrapEl = document.getElementById('visit-chat-preset-wrap') as HTMLElement;
     this.chatFreeRowEl = document.getElementById('visit-chat-free-row') as HTMLElement;
     this.btnChatReqFriendEl = document.getElementById('btn-visit-chat-req-friend') as HTMLButtonElement;
@@ -807,6 +931,23 @@ export class DesktopVisitManager {
     this.btnPoseStackEl = document.getElementById('btn-visit-pose-stack') as HTMLButtonElement;
     this.btnPoseBesideEl = document.getElementById('btn-visit-pose-beside') as HTMLButtonElement;
     this.btnPoseFreeEl = document.getElementById('btn-visit-pose-free') as HTMLButtonElement;
+    this.coopSocialDockEl = document.getElementById('visit-coop-social-dock');
+    this.coopSocialInlineSlotEl = document.getElementById('visit-coop-social-inline');
+    this.coopBubbleFeedEl = document.getElementById('visit-coop-bubble-feed');
+    this.coopFriendReqToastEl = document.getElementById('visit-coop-friend-req-toast');
+    this.coopFriendReqTextEl = document.getElementById('visit-coop-friend-req-text');
+    this.coopChatPopoverEl = document.getElementById('visit-coop-chat-popover');
+    this.coopChatHistoryMetaEl = document.getElementById('visit-coop-chat-history-meta');
+    this.coopChatHistoryListEl = document.getElementById('visit-coop-chat-history-list');
+    this.btnCoopChatSaveToggleEl = document.getElementById('btn-visit-coop-chat-save-toggle') as HTMLButtonElement | null;
+    this.btnCoopChatClearEl = document.getElementById('btn-visit-coop-chat-clear') as HTMLButtonElement | null;
+    this.coopChatBadgeEl = document.getElementById('visit-coop-chat-badge');
+    this.coopPresetWrapEl = document.getElementById('visit-coop-preset-wrap');
+    this.coopFreeRowEl = document.getElementById('visit-coop-free-row');
+    this.coopChatInputEl = document.getElementById('visit-coop-chat-input') as HTMLInputElement | null;
+    this.btnCoopChatEl = document.getElementById('btn-visit-coop-chat') as HTMLButtonElement | null;
+    this.btnCoopFriendEl = document.getElementById('btn-visit-coop-friend') as HTMLButtonElement | null;
+    this.btnCoopPopoverReqFriendEl = document.getElementById('btn-coop-popover-req-friend') as HTMLButtonElement | null;
 
     this.yarnBall = new VisitYarnBallController(this.yarnBallEl, () => {
       const dir: 1 | -1 = Math.random() < 0.5 ? 1 : -1;
@@ -827,6 +968,9 @@ export class DesktopVisitManager {
       callbacks: {
         onUidAssigned: (uid, reassigned) => {
           this.myUid = saveVisitUid(uid);
+          if (this.host.isTauri && isCanonicalOwnUid(this.myUid)) {
+            void invoke('sync_client_uid', { uid: this.myUid }).catch(() => {});
+          }
           if (reassigned) {
             this.lastNotice = `✨ 已自动分配专属串门 UID：${this.myUid}`;
             this.lastNoticeKind = 'info';
@@ -839,6 +983,9 @@ export class DesktopVisitManager {
           this.onlineCount = info.onlineCount;
           if (status === 'online') {
             this.refreshSavedFriendsStatus();
+            if (this.visitMenuOpen) {
+              this.client.requestMatchStats();
+            }
           } else if ((status === 'offline' || status === 'reconnecting') && !this.demoMode) {
             // Clear stale cached friend online dots immediately when disconnected/offline
             this.savedFriends = this.savedFriends.map((f) => (f.online ? { ...f, online: false } : f));
@@ -950,9 +1097,14 @@ export class DesktopVisitManager {
           this.matching = true;
           this.matchVibe = vibe;
           this.matchQueueSize = queueSize;
-          const meta = VISIT_MATCH_VIBE_META[vibe] ?? VISIT_MATCH_VIBE_META.any;
-          this.lastNotice = `🎲 正在匿名匹配（${meta.emoji} ${meta.label} · 全形态盲盒）…`;
+          const meta = getVisitMatchVibeMeta(vibe);
+          this.lastNotice = `🎲 正在匿名匹配（${meta.emoji} ${meta.label} · 优先同选直开）…`;
           this.lastNoticeKind = 'waiting';
+          this.broadcastState();
+        },
+        onMatchStats: (stats) => {
+          this.matchLobbyStats = stats;
+          if (stats.online > 0) this.onlineCount = stats.online;
           this.broadcastState();
         },
         onMatchCancelled: (reason) => {
@@ -1034,14 +1186,15 @@ export class DesktopVisitManager {
                 this.doorPolicy,
                 this.savedFriends.map((f) => f.uid),
               );
+              this.promoteSessionChatHistoryToFriend(peerUid);
             }
             this.lastNotice = `🎉 已和 ${peerNick} (${peerUid}) 互加好友！自由打字聊天已解锁 ✨`;
+            this.host.onVisitRoomChanged(this.room, this.demoMode, this.peerAppearance);
             this.lastNoticeKind = 'ok';
             this.showHostBubble('⭐ 互加好友成功！自由聊天已解锁 ✨', 3800);
             this.showGuestBubble('🎉 以后可以直接用 UID 敲门啦！', 3800);
             this.emitGuestWindowFx({ kind: 'hearts', count: 6 });
             this.syncIndependentGuestWindow();
-            this.host.onVisitRoomChanged(this.room, false, this.peerAppearance);
             this.broadcastState();
           }
         },
@@ -1153,6 +1306,7 @@ export class DesktopVisitManager {
           this.demoMode = false;
           this.stopDemoTimers();
           this.enterVisitingRoom(room, false);
+          this.handleMatchedVibeAutoLaunch(room);
         },
         onPeerProfile: (peer) => {
           if (this.room && !this.demoMode) {
@@ -1183,6 +1337,13 @@ export class DesktopVisitManager {
           }
         },
         onError: (code, msg) => {
+          if (code.startsWith('PLUGIN_') || code === 'DEV_PLUGIN_FRIENDS_ONLY') {
+            this.host.onPluginRelayError?.(code, msg);
+            if (this.outgoingInvite?.kind === 'plugin') {
+              this.clearOutgoingInvite(false);
+            }
+            this.outgoingPluginInvite = null;
+          }
           this.clearOutgoingKnock();
           if (code === 'MATCH_TOO_FAST') {
             this.matching = false;
@@ -1240,6 +1401,7 @@ export class DesktopVisitManager {
       if (document.hidden || this.status !== 'online' || this.savedFriends.length === 0) return;
       this.refreshSavedFriendsStatus();
     }, FRIENDS_POLL_INTERVAL_MS);
+    this.initChatHistorySync();
   }
 
   private shouldMaintainConnection(): boolean {
@@ -1387,6 +1549,14 @@ export class DesktopVisitManager {
     return Boolean(this.room && (this.phase === 'visiting' || this.phase === 'peeking'));
   }
 
+  public isVisitKnittingSuppressed(): boolean {
+    return this.phase === 'visiting' || this.phase === 'peeking' || Boolean(this.room);
+  }
+
+  private syncHostKnittingSuppression(): void {
+    this.host.getHostEngine3D()?.setKnittingSuppressed(this.isVisitKnittingSuppressed());
+  }
+
   public notifySoloBlockedInVisit(gameLabel?: string): void {
     const cleanLabel = gameLabel?.trim();
     const msg = `🐾 联机中不可开单人${cleanLabel ? `「${cleanLabel}」` : '玩法'}，点「✨ 互动」双人同玩~`;
@@ -1400,6 +1570,11 @@ export class DesktopVisitManager {
 
   public dispose(): void {
     this.exitVisit(false);
+    this.clearPeerSkillPoseWatchdog();
+    if (this.guestSkinReadyTimer !== null) {
+      window.clearTimeout(this.guestSkinReadyTimer);
+      this.guestSkinReadyTimer = null;
+    }
     this.disposeGuestEngine();
     this.clearPeerCustomPartsState();
     this.scoreAssembler.clear();
@@ -1416,6 +1591,16 @@ export class DesktopVisitManager {
       this.layerResizeObserver = null;
     }
     window.removeEventListener('resize', this.handleWindowResize);
+    window.removeEventListener('pointerdown', this.handleDeskChatOutsidePointerDown, true);
+    window.removeEventListener('pointerdown', this.handleCoopSocialOutsidePointerDown, true);
+    if (this.chatClearConfirmTimer !== null) {
+      window.clearTimeout(this.chatClearConfirmTimer);
+      this.chatClearConfirmTimer = null;
+    }
+    if (this.chatHistoryUnlisten) {
+      this.chatHistoryUnlisten();
+      this.chatHistoryUnlisten = null;
+    }
     if (this.bridgeChannel) {
       this.bridgeChannel.close();
       this.bridgeChannel = null;
@@ -1619,6 +1804,7 @@ export class DesktopVisitManager {
       this.pendingKnock ||
         this.pendingPianoInvite ||
         this.pendingGameInvite ||
+        this.pendingPluginInvite ||
         this.pendingFriendReqCard ||
         !this.knockCardEl.classList.contains('hidden'),
     );
@@ -1636,6 +1822,7 @@ export class DesktopVisitManager {
       return {
         kind: this.outgoingInvite.kind,
         peerNick: this.outgoingInvite.peerNick || this.getPeerDisplayName(),
+        title: this.outgoingInvite.title,
         songTitle: this.outgoingInvite.songTitle,
       };
     }
@@ -1669,6 +1856,11 @@ export class DesktopVisitManager {
     if (bar.kind === 'cafe') {
       const label = `☕ 邀请 ${peer} 开咖啡厅中…`;
       return { label, tooltip: `正在邀请 ${peer} 开双猫咖啡厅，点击右侧取消` };
+    }
+    if (bar.kind === 'plugin') {
+      const title = bar.title?.trim() || '联机技能';
+      const label = `🎮 等待 ${peer} 接受《${title}》…`;
+      return { label, tooltip: `正在邀请 ${peer} 一起玩《${title}》，点击右侧取消` };
     }
     const label = `🎣 邀请 ${peer} 钓鱼中…`;
     return { label, tooltip: `正在邀请 ${peer} 玩双猫钓鱼，点击右侧取消` };
@@ -1733,9 +1925,17 @@ export class DesktopVisitManager {
 
   private setOutgoingInvite(invite: OutgoingInviteState): void {
     const prev = this.outgoingInvite;
-    if (prev && prev.kind !== invite.kind && this.room && !this.demoMode) {
+    const replacingPlugin =
+      prev?.kind === 'plugin' &&
+      (invite.kind !== 'plugin' || Boolean(prev.pluginId && prev.pluginId !== invite.pluginId));
+    if (prev && (prev.kind !== invite.kind || replacingPlugin) && this.room && !this.demoMode) {
       if (prev.kind === 'piano') {
         this.client.sendRelay({ t: 'v_piano_invite_cancel' });
+      } else if (prev.kind === 'plugin') {
+        this.client.sendRelay({ t: 'v_plugin_invite_cancel', pluginId: prev.pluginId || '' });
+        if (this.outgoingPluginInvite && (!prev.pluginId || this.outgoingPluginInvite.id === prev.pluginId)) {
+          this.outgoingPluginInvite = null;
+        }
       } else {
         this.client.sendRelay({ t: 'v_game_invite_cancel', game: prev.kind });
       }
@@ -1778,9 +1978,16 @@ export class DesktopVisitManager {
           document.body.classList.contains('visit-outgoing-invite-priority')));
     if (!wasVisible) return;
     this.outgoingInvite = null;
+    if (prev?.kind === 'plugin') {
+      if (!prev.pluginId || this.outgoingPluginInvite?.id === prev.pluginId) {
+        this.outgoingPluginInvite = null;
+      }
+    }
     if (notifyRemote && prev && this.room && !this.demoMode) {
       if (prev.kind === 'piano') {
         this.client.sendRelay({ t: 'v_piano_invite_cancel' });
+      } else if (prev.kind === 'plugin') {
+        this.client.sendRelay({ t: 'v_plugin_invite_cancel', pluginId: prev.pluginId || '' });
       } else {
         this.client.sendRelay({ t: 'v_game_invite_cancel', game: prev.kind });
       }
@@ -1834,7 +2041,11 @@ export class DesktopVisitManager {
     const hasOutgoingInvite = this.hasVisibleOutgoingInviteBar();
     const shouldHideGuestBadge = hasInviteCard || hasOutgoingInvite || this.pianoInvitePopoverOpen;
     const priority =
-      hasInviteCard || hasOutgoingInvite || this.pianoInvitePopoverOpen || this.hasAnyPopoverOpen();
+      hasInviteCard ||
+      hasOutgoingInvite ||
+      this.pianoInvitePopoverOpen ||
+      this.hasAnyPopoverOpen() ||
+      this.coopChatOpen;
     if (force || this.lastMainPriorityOnTop !== priority) {
       this.lastMainPriorityOnTop = priority;
       if (this.host.isTauri) {
@@ -2187,23 +2398,59 @@ export class DesktopVisitManager {
     }
   }
 
-  private requestIndependentGuestCapture(): Promise<string | null> {
+  private requestIndependentGuestCaptureFull(
+    purpose: 'polaroid' | 'skill-avatars' = 'skill-avatars',
+  ): Promise<{
+    dataUrl: string | null;
+    headDataUrl: string | null;
+    pawDataUrl: string | null;
+    alreadyProcessed?: boolean;
+  }> {
     if (!this.usesIndependentGuestWindow()) {
-      return Promise.resolve(this.guestEngine3d?.captureFrameDataUrl() ?? null);
+      if (purpose === 'polaroid') {
+        return Promise.resolve({
+          dataUrl: this.guestEngine3d?.captureFrameDataUrl() ?? null,
+          headDataUrl: null,
+          pawDataUrl: null,
+        });
+      }
+      const headRaw = this.guestEngine3d?.captureHeadPortraitDataUrl() ?? null;
+      return Promise.resolve({
+        dataUrl: headRaw ? null : (this.guestEngine3d?.captureFrameDataUrl() ?? null),
+        headDataUrl: headRaw,
+        pawDataUrl: this.guestEngine3d?.captureArmPawDataUrl('right') ?? null,
+      });
     }
     const reqId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     return new Promise((resolve) => {
       const timer = window.setTimeout(() => {
         if (this.pendingGuestCaptures.delete(reqId)) {
-          resolve(null);
+          resolve({ dataUrl: null, headDataUrl: null, pawDataUrl: null });
         }
-      }, 900);
-      this.pendingGuestCaptures.set(reqId, (url) => {
+      }, purpose === 'skill-avatars' ? 2200 : 1400);
+      this.pendingGuestCaptures.set(reqId, (res) => {
         window.clearTimeout(timer);
-        resolve(url);
+        resolve(res);
       });
-      this.emitGuestWindowFx({ kind: 'capture-request', reqId });
+      this.emitGuestWindowFx({ kind: 'capture-request', reqId, purpose });
     });
+  }
+
+  private async requestIndependentGuestCapture(): Promise<string | null> {
+    const res = await this.requestIndependentGuestCaptureFull('polaroid');
+    return res.dataUrl;
+  }
+
+  private notifyGuestSkinReadyForAvatars(): void {
+    if (!this.room || this.demoMode) return;
+    if (this.guestSkinReadyTimer !== null) window.clearTimeout(this.guestSkinReadyTimer);
+    this.guestSkinReadyTimer = window.setTimeout(() => {
+      this.guestSkinReadyTimer = null;
+      if (!this.room || this.demoMode) return;
+      this.cachedPeerPortraitDataUrl = null;
+      this.cachedPeerPawDataUrl = null;
+      this.host.onVisitRoomChanged(this.room, this.demoMode, this.peerAppearance);
+    }, 180);
   }
 
   private bindGuestWindowBridge(): void {
@@ -2340,10 +2587,18 @@ export class DesktopVisitManager {
           const resolver = this.pendingGuestCaptures.get(act.reqId);
           if (resolver) {
             this.pendingGuestCaptures.delete(act.reqId);
-            resolver(act.dataUrl ?? null);
+            resolver({
+              dataUrl: act.dataUrl ?? null,
+              headDataUrl: act.headDataUrl ?? null,
+              pawDataUrl: act.pawDataUrl ?? null,
+              alreadyProcessed: Boolean(act.alreadyProcessed),
+            });
           }
           break;
         }
+        case 'guest-skin-ready':
+          this.notifyGuestSkinReadyForAvatars();
+          break;
         case 'request-skin-parts':
           this.requestPeerSkinParts(act.skinId, act.shortCode);
           break;
@@ -2565,8 +2820,16 @@ export class DesktopVisitManager {
     this.sendHostAppearanceIfInRoom();
   }
 
+  private clearJoinAppearanceResendTimer(): void {
+    if (this.joinAppearanceResendTimer !== null) {
+      window.clearTimeout(this.joinAppearanceResendTimer);
+      this.joinAppearanceResendTimer = null;
+    }
+  }
+
   private sendHostAppearanceIfInRoom(force = false): void {
     if (!this.room || this.demoMode) return;
+    this.clearJoinAppearanceResendTimer();
     if (this.appearanceSendTimer !== null) {
       window.clearTimeout(this.appearanceSendTimer);
       this.appearanceSendTimer = null;
@@ -2579,6 +2842,7 @@ export class DesktopVisitManager {
         if (!force && key === this.lastSentAppearanceKey) return;
         this.lastSentAppearanceKey = key;
         this.lastSentPlazaShortCode = appearance.plazaShortCode ?? '';
+        this.lastSkinSentAtMs = Date.now();
         this.client.sendRelay({ t: 'v_skin', appearance });
       } catch {
         // ignore serialization errors
@@ -2587,9 +2851,10 @@ export class DesktopVisitManager {
     if (force) {
       doSend();
     } else {
-      // Smart two-tier debounce:
-      // - Normal cats/colors/accessories stay instant (150ms)
-      // - Switching Plaza shortCode (e.g. heavy GLB models like Eva / Shuangling) uses 1000ms debounce so rapid wardrobe browsing never hammers peer GPU/RAM!
+      // Smart two-tier debounce + relay token-bucket pacing:
+      // - Normal cats/colors/accessories stay snappy (150ms)
+      // - Switching Plaza shortCode (e.g. heavy GLB models) uses 1000ms debounce so rapid wardrobe browsing never hammers peer GPU/RAM
+      // - Always pace against visit-relay's 1.5s `skin_tokens` refill so rapid mid-session switches are NEVER silently dropped!
       let nextShortCode = '';
       try {
         nextShortCode = this.host.getHostAppearance().plazaShortCode ?? '';
@@ -2597,7 +2862,10 @@ export class DesktopVisitManager {
         nextShortCode = '';
       }
       const plazaChanged = Boolean(nextShortCode && nextShortCode !== this.lastSentPlazaShortCode);
-      const delayMs = plazaChanged ? 1000 : 150;
+      const baseDelayMs = plazaChanged ? 1000 : 150;
+      const sinceLastSendMs = Date.now() - this.lastSkinSentAtMs;
+      const tokenCooldownMs = this.lastSkinSentAtMs > 0 ? Math.max(0, 1650 - sinceLastSendMs) : 0;
+      const delayMs = Math.max(baseDelayMs, tokenCooldownMs);
       this.appearanceSendTimer = window.setTimeout(() => {
         this.appearanceSendTimer = null;
         doSend();
@@ -2737,6 +3005,293 @@ export class DesktopVisitManager {
     }
   }
 
+  public async captureSkillVisitAvatars(): Promise<{
+    selfAvatar: string | null;
+    peerAvatar: string | null;
+    selfPaw: string | null;
+    peerPaw: string | null;
+  }> {
+    const captureHost2dCanvas = (): string | null => {
+      const c2d = document.getElementById('pet-canvas') as HTMLCanvasElement | null;
+      if (!c2d || c2d.width < 2 || c2d.height < 2) return null;
+      try {
+        return c2d.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    };
+    const hostEng3d = this.host.getHostEngine3D();
+    const hostEng2d = !hostEng3d ? (this.host.getHostEngine2D?.() ?? null) : null;
+    const hostHeadRaw = hostEng3d?.captureHeadPortraitDataUrl() ?? null;
+    const hostPawRaw =
+      hostEng3d?.captureArmPawDataUrl('right') ??
+      hostEng2d?.captureArmPawDataUrl?.('right') ??
+      null;
+    let guestRaw: string | null = null;
+    let guestHeadRaw: string | null = null;
+    let guestPawRaw: string | null = null;
+    let guestAlreadyProcessed = false;
+    if (this.room && !this.demoMode) {
+      try {
+        if (this.host.isPianoActive()) {
+          guestRaw = this.host.capturePianoDuetGuestFrame();
+        } else {
+          const gCap = await this.requestIndependentGuestCaptureFull('skill-avatars');
+          guestRaw = gCap.dataUrl;
+          guestHeadRaw = gCap.headDataUrl;
+          guestPawRaw = gCap.pawDataUrl;
+          guestAlreadyProcessed = Boolean(gCap.alreadyProcessed);
+        }
+      } catch {
+        guestRaw = null;
+        guestHeadRaw = null;
+        guestPawRaw = null;
+        guestAlreadyProcessed = false;
+      }
+    }
+    const resolveHostAvatar = async (): Promise<string | null> => {
+      if (hostHeadRaw) {
+        const direct = await centerSquareFromDirectHeadCapture(hostHeadRaw, 144).catch(() => null);
+        if (direct) return direct;
+      }
+      const freshHostEng3d = this.host.getHostEngine3D();
+      const freshHostEng2d = !freshHostEng3d ? (this.host.getHostEngine2D?.() ?? null) : null;
+      const hostRaw =
+        freshHostEng3d?.captureFrameDataUrl() ??
+        freshHostEng2d?.captureCharacterFrameNoDeskDataUrl?.() ??
+        captureHost2dCanvas();
+      return cropHeadPortraitFromDataUrl(hostRaw, 144).catch(() => null);
+    };
+    const resolveGuestAvatar = async (): Promise<string | null> => {
+      if (guestAlreadyProcessed && guestHeadRaw) return guestHeadRaw;
+      if (guestHeadRaw) {
+        const direct = await centerSquareFromDirectHeadCapture(guestHeadRaw, 144).catch(() => null);
+        if (direct) return direct;
+      }
+      if (guestRaw) {
+        return cropHeadPortraitFromDataUrl(guestRaw, 144).catch(() => null);
+      }
+      return null;
+    };
+    const resolveGuestPaw = async (): Promise<string | null> => {
+      if (!guestPawRaw) return null;
+      if (guestAlreadyProcessed) return guestPawRaw;
+      return trimVerticalArmSpriteFromDataUrl(guestPawRaw, 280).catch(() => null);
+    };
+    const [selfAvatar, peerAvatar, selfPaw, peerPaw] = await Promise.all([
+      resolveHostAvatar(),
+      resolveGuestAvatar(),
+      hostPawRaw ? trimVerticalArmSpriteFromDataUrl(hostPawRaw, 280).catch(() => null) : Promise.resolve(null),
+      resolveGuestPaw(),
+    ]);
+    if (selfAvatar) this.cachedSelfPortraitDataUrl = selfAvatar;
+    if (peerAvatar) this.cachedPeerPortraitDataUrl = peerAvatar;
+    this.cachedSelfPawDataUrl = selfPaw;
+    if (this.room && !this.demoMode) {
+      if (peerPaw !== null || guestRaw !== null || guestHeadRaw !== null) {
+        this.cachedPeerPawDataUrl = peerPaw;
+      }
+    } else {
+      this.cachedPeerPawDataUrl = null;
+    }
+    return {
+      selfAvatar: selfAvatar ?? this.cachedSelfPortraitDataUrl,
+      peerAvatar: this.room && !this.demoMode ? (peerAvatar ?? this.cachedPeerPortraitDataUrl) : null,
+      selfPaw: this.cachedSelfPawDataUrl,
+      peerPaw: this.room && !this.demoMode ? this.cachedPeerPawDataUrl : null,
+    };
+  }
+
+  public getSkillVisitRoom(forSkillId?: string): {
+    roomId: string;
+    role: 'host' | 'guest';
+    self: { uid: string; nick: string; breed: string; avatarDataUrl?: string; pawDataUrl?: string };
+    peer: { uid: string; nick: string; breed: string; avatarDataUrl?: string; pawDataUrl?: string };
+    freeChatUnlocked: boolean;
+    anonymous: boolean;
+    friendState: VisitFriendExchangeState;
+    autoJoined?: boolean;
+    inviting?: boolean;
+  } | null {
+    if (!this.room || this.demoMode) return null;
+    const now = Date.now();
+    if (this.autoJoinedPlugin && now - this.autoJoinedPlugin.at >= 12_000) {
+      this.autoJoinedPlugin = null;
+    }
+    if (this.outgoingPluginInvite && now - this.outgoingPluginInvite.at >= 30_000) {
+      this.outgoingPluginInvite = null;
+    }
+    const autoJoined = Boolean(
+      forSkillId && this.autoJoinedPlugin && this.autoJoinedPlugin.id === forSkillId,
+    );
+    const inviting = Boolean(
+      !autoJoined &&
+        forSkillId &&
+        this.outgoingPluginInvite &&
+        this.outgoingPluginInvite.id === forSkillId,
+    );
+    return {
+      roomId: this.room.roomId,
+      role: this.room.role,
+      self: {
+        uid: this.myUid,
+        nick: this.myNick,
+        breed: this.myBreed,
+        ...(this.cachedSelfPortraitDataUrl ? { avatarDataUrl: this.cachedSelfPortraitDataUrl } : {}),
+        ...(this.cachedSelfPawDataUrl ? { pawDataUrl: this.cachedSelfPawDataUrl } : {}),
+      },
+      peer: {
+        uid: this.room.peer.uid,
+        nick: this.getPeerDisplayName(),
+        breed: this.room.peer.breed,
+        ...(this.cachedPeerPortraitDataUrl ? { avatarDataUrl: this.cachedPeerPortraitDataUrl } : {}),
+        ...(this.cachedPeerPawDataUrl ? { pawDataUrl: this.cachedPeerPawDataUrl } : {}),
+      },
+      freeChatUnlocked: Boolean(this.room.freeChatUnlocked),
+      anonymous: Boolean(this.room.anonymous),
+      friendState: this.room.friendState ?? (this.room.anonymous ? 'none' : 'friends'),
+      ...(autoJoined ? { autoJoined: true } : {}),
+      ...(inviting ? { inviting: true } : {}),
+    };
+  }
+
+  private clearPeerSkillPoseWatchdog(): void {
+    if (this.peerSkillPoseWatchdog !== null) {
+      window.clearTimeout(this.peerSkillPoseWatchdog);
+      this.peerSkillPoseWatchdog = null;
+    }
+  }
+
+  private bumpPeerSkillPoseWatchdog(): void {
+    this.clearPeerSkillPoseWatchdog();
+    this.peerSkillPoseWatchdog = window.setTimeout(() => {
+      this.peerSkillPoseWatchdog = null;
+      this.clearPeerSkillPose();
+    }, 560);
+  }
+
+  public applyPeerSkillPose(channels: Record<string, number | boolean> | null): void {
+    if (!channels) {
+      this.clearPeerSkillPose();
+      return;
+    }
+    if (!this.room || this.demoMode) return;
+    if (this.usesIndependentGuestWindow()) {
+      this.emitGuestWindowFx({ kind: 'skill-pose', channels });
+    } else if (this.guestEngine3d) {
+      this.guestEngine3d.setSkillPoseOverride({ weight: 1, ...channels } as Record<string, unknown>);
+      this.bumpPeerSkillPoseWatchdog();
+    }
+  }
+
+  public playPeerSkillMotion(payload: Record<string, unknown>): void {
+    if (!this.room || this.demoMode) return;
+    const preset = typeof payload.preset === 'string' ? payload.preset : 'watch';
+    const facing = typeof payload.facing === 'number' ? payload.facing : 1;
+    const gazeX = typeof payload.gazeX === 'number' ? payload.gazeX : 0;
+    const gazeYUp = typeof payload.gazeYUp === 'number' ? payload.gazeYUp : 0;
+    const progress = typeof payload.progress === 'number' ? payload.progress : 0.5;
+    const velX = typeof payload.velX === 'number' ? payload.velX : 0;
+    const velY = typeof payload.velY === 'number' ? payload.velY : 0;
+    if (this.usesIndependentGuestWindow()) {
+      this.emitGuestWindowFx({
+        kind: 'skill-motion',
+        preset,
+        facing,
+        gazeX,
+        gazeYUp,
+        progress,
+        velX,
+        velY,
+      });
+    } else if (this.guestEngine3d) {
+      this.guestEngine3d.setSkillPoseOverride(null);
+      this.guestEngine3d.setTeaserWandVisuals({
+        active: true,
+        btState: preset === 'bonk' ? 'bonk' : preset === 'catch' || preset === 'celebrate' ? 'catch' : preset === 'pounce' || preset === 'skid' ? 'pounce' : preset === 'chase' ? 'chase' : preset === 'stalk' || preset === 'creep' ? 'stalk' : 'watch',
+        moodTier: preset === 'bonk' ? 'grumpy' : preset === 'pounce' || preset === 'chase' ? 'heated' : 'calm',
+        aloof: preset === 'idle',
+        stalkMode: preset === 'creep' ? 'creep_ambush' : 'crouch_wiggle',
+        stalkProgress: progress,
+        creepStep: Math.floor(progress * 3),
+        maxCreepSteps: 3,
+        trajectory: 'parabola',
+        pounceProgress: progress,
+        facing: facing < 0 ? -1 : 1,
+        velX,
+        velY,
+        isDrifting: Math.abs(velX) > 0.72,
+        isSkidding: preset === 'skid',
+        gazeX,
+        gazeYUp,
+      });
+      this.bumpPeerSkillPoseWatchdog();
+    }
+  }
+
+  public clearPeerSkillPose(): void {
+    this.clearPeerSkillPoseWatchdog();
+    if (this.usesIndependentGuestWindow()) {
+      this.emitGuestWindowFx({ kind: 'skill-pose', channels: null });
+    } else if (this.guestEngine3d) {
+      this.guestEngine3d.setSkillPoseOverride(null);
+      this.guestEngine3d.setTeaserWandVisuals({
+        active: false,
+        btState: 'watch',
+        moodTier: 'calm',
+        aloof: false,
+        stalkMode: 'crouch_wiggle',
+        stalkProgress: 0,
+        creepStep: 0,
+        maxCreepSteps: 0,
+        trajectory: 'parabola',
+        pounceProgress: 0,
+        facing: 1,
+        velX: 0,
+        velY: 0,
+        isDrifting: false,
+        isSkidding: false,
+        gazeX: 0,
+        gazeYUp: 0,
+      });
+    }
+  }
+
+  public handleSkillSocialAction(payload: Record<string, unknown>): void {
+    if (!this.room || this.demoMode) return;
+    const action = typeof payload.action === 'string' ? payload.action : '';
+    if (action === 'send-preset-bubble' && typeof payload.presetId === 'string') {
+      this.sendPresetBubble(payload.presetId);
+    } else if (action === 'send-bubble' && typeof payload.text === 'string' && this.room.freeChatUnlocked) {
+      this.sendBubble(payload.text);
+    } else if (action === 'request-friend') {
+      this.sendFriendRequest();
+    } else if (action === 'accept-friend') {
+      this.replyFriendRequest(true);
+    } else if (action === 'decline-friend') {
+      this.replyFriendRequest(false);
+    }
+  }
+
+  public sendPluginRelay(packet: Record<string, unknown>): boolean {
+    if (!this.room || this.demoMode) return false;
+    const t = typeof packet.t === 'string' ? packet.t : '';
+    const pid = typeof packet.pluginId === 'string' ? packet.pluginId : '';
+    if (t === 'v_plugin_invite' && pid) {
+      this.outgoingPluginInvite = { id: pid, at: Date.now() };
+    } else if (t === 'v_plugin_invite_cancel' || t === 'v_plugin_exit') {
+      if (!pid || this.outgoingPluginInvite?.id === pid) this.outgoingPluginInvite = null;
+      if (this.outgoingInvite?.kind === 'plugin' && (!pid || this.outgoingInvite.pluginId === pid)) {
+        this.clearOutgoingInvite(false);
+      }
+      if (t === 'v_plugin_exit' && (!pid || this.autoJoinedPlugin?.id === pid)) {
+        this.autoJoinedPlugin = null;
+      }
+    }
+    this.client.sendRelay(packet);
+    return true;
+  }
+
   public getDesiredHeadroom(stageW: number, stageH: number, pianoActive: boolean): { top: number; horiz: number } {
     const activeCoop = this.host.getActiveCoopGame?.() ?? null;
     if (activeCoop) {
@@ -2792,6 +3347,7 @@ export class DesktopVisitManager {
       return this.hasVisibleKnockCard() ||
         this.pendingPianoInvite ||
         this.pendingGameInvite ||
+        this.pendingPluginInvite ||
         this.pendingFriendReqCard
         ? {
             top: Math.max(76, ovH > 8 ? ovH + 72 : 76),
@@ -2809,7 +3365,10 @@ export class DesktopVisitManager {
       };
     }
     const hasIncomingCard = Boolean(
-      this.pendingPianoInvite || this.pendingGameInvite || this.pendingFriendReqCard,
+      this.pendingPianoInvite ||
+        this.pendingGameInvite ||
+        this.pendingPluginInvite ||
+        this.pendingFriendReqCard,
     );
     const baseTop = hasIncomingCard && hasOutgoingInvite
       ? Math.max(156, ovH > 8 ? ovH + 124 : 156)
@@ -2848,6 +3407,9 @@ export class DesktopVisitManager {
         horiz: Math.max(coTypeHoriz, Math.max(0, Math.ceil(336 - actualW))),
       };
     }
+    const chatPopoverTop = this.chatOpen
+      ? Math.max(bubbleTop, Math.min(260, Math.max(124, Math.ceil(268 - actualH))))
+      : bubbleTop;
     // Plan A independent guest window: guarantee >= 268px viewport width at small scales so hover pill,
     // knock/invite cards, and popovers NEVER clip on left/right, while staying flush during idle edge-peek!
     if (this.usesIndependentGuestWindow()) {
@@ -2864,22 +3426,22 @@ export class DesktopVisitManager {
           this.hasAnyPopoverOpen()
         ) {
           return {
-            top: Math.max(bubbleTop, 92),
+            top: Math.max(chatPopoverTop, this.chatOpen ? 168 : 92),
             horiz:
               this.hasVisibleKnockCard() || hasOutgoingInvite
                 ? Math.max(0, Math.ceil(256 - actualW))
                 : this.hasAnyPopoverOpen()
-                  ? Math.max(0, Math.ceil(236 - actualW))
+                  ? Math.max(0, Math.ceil((this.chatOpen ? 252 : 236) - actualW))
                   : 0,
           };
         }
         return { top: 0, horiz: 0 };
       }
       const visitUiHoriz = Math.max(0, Math.ceil(268 - actualW));
-      return { top: bubbleTop, horiz: Math.max(coTypeHoriz, visitUiHoriz) };
+      return { top: chatPopoverTop, horiz: Math.max(coTypeHoriz, visitUiHoriz) };
     }
     return {
-      top: bubbleTop,
+      top: chatPopoverTop,
       horiz: Math.max(
         Math.round(Math.min(this.guestAside ? 440 : 340, baseW * (this.guestAside ? 1.18 : 0.78))),
         Math.ceil(268 - actualW),
@@ -2903,6 +3465,7 @@ export class DesktopVisitManager {
   }
 
   public onStageLayoutUpdated(): void {
+    this.syncCoopSocialDockUI();
     const activeCoop = this.host.getActiveCoopGame?.() ?? null;
     if (activeCoop) {
       this.clearOutgoingInvite(false);
@@ -2981,7 +3544,7 @@ export class DesktopVisitManager {
       document.documentElement.style.setProperty('--visit-host-shift-x', '0%');
       this.guestEngine3d?.stop();
 
-      if (this.pendingPianoInvite || this.pendingGameInvite) {
+      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
         this.layerEl.classList.remove('hidden');
         this.knockCardEl.classList.remove('hidden');
         this.positionFloatingKnockCard(50, 0.12);
@@ -2989,7 +3552,11 @@ export class DesktopVisitManager {
       } else {
         document.body.classList.remove('visit-knock-priority');
         this.layerEl.classList.add('hidden');
-        this.pushHitRects([]);
+        if (this.isCoopSocialDockActive()) {
+          this.scheduleHitRectSync();
+        } else {
+          this.pushHitRects([]);
+        }
       }
       return;
     }
@@ -3015,7 +3582,12 @@ export class DesktopVisitManager {
       this.renderStickyNoteUI();
       this.repositionVisitFloatingControls();
       this.repositionVisitBubbles();
-      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingFriendReqCard) {
+      if (
+        this.pendingPianoInvite ||
+        this.pendingGameInvite ||
+        this.pendingPluginInvite ||
+        this.pendingFriendReqCard
+      ) {
         this.knockCardEl.classList.remove('hidden');
         this.positionFloatingKnockCard(50, 0.16);
       } else {
@@ -3095,7 +3667,7 @@ export class DesktopVisitManager {
       return;
     }
     if (pianoActive) {
-      if (this.pendingPianoInvite || this.pendingGameInvite) {
+      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
         this.positionFloatingKnockCard(50, 0.12);
         this.scheduleHitRectSync();
       }
@@ -3196,7 +3768,7 @@ export class DesktopVisitManager {
       [this.posePopoverEl, 224],
       [this.propPopoverEl, 224],
       [this.toyPopoverEl, 184],
-      [this.chatPopoverEl, 216],
+      [this.chatPopoverEl, 236],
       [this.notePopoverEl, 216],
       [this.pianoInvitePopoverEl, 292],
     ];
@@ -3865,7 +4437,8 @@ export class DesktopVisitManager {
     const ordered: ImportedPianoPiece[] = [];
     for (const item of stored || []) {
       if (!item || typeof item.id !== 'string' || typeof item.payload !== 'string') continue;
-      const sig = `${item.id}|${item.kind}|${item.title}|${item.composer}|${item.createdAt ?? 0}|${item.payload.length}`;
+      const sourceTag: 'local' | 'mcp' = item.source === 'local' ? 'local' : 'mcp';
+      const sig = `${item.id}|${item.kind}|${item.title}|${item.composer}|${sourceTag}|${item.createdAt ?? 0}|${item.payload.length}`;
       const cached = this.backendCustomPianoPieces.get(item.id);
       if (cached && this.backendScoreSignatures.get(item.id) === sig) {
         nextIds.add(item.id);
@@ -3881,6 +4454,7 @@ export class DesktopVisitManager {
           piece = mod.parseKcScoreJson(item.payload, item.title || item.id);
         }
         piece.customId = item.id;
+        piece.backendSource = sourceTag;
         if (item.title?.trim()) piece.title = item.title.trim();
         if (item.composer?.trim()) piece.composer = item.composer.trim();
         this.backendCustomPianoPieces.set(item.id, piece);
@@ -4130,6 +4704,7 @@ export class DesktopVisitManager {
       e.stopPropagation();
       if (this.pendingPianoInvite) this.acceptPianoInvite();
       else if (this.pendingGameInvite) this.acceptGameInvite();
+      else if (this.pendingPluginInvite) void this.acceptPluginInvite();
       else if (this.pendingFriendReqCard) this.acceptIncomingFriendRequestCard();
       else this.acceptPendingKnock();
     });
@@ -4137,6 +4712,7 @@ export class DesktopVisitManager {
       e.stopPropagation();
       if (this.pendingPianoInvite) this.declinePianoInvite();
       else if (this.pendingGameInvite) this.declineGameInvite();
+      else if (this.pendingPluginInvite) this.declinePluginInvite();
       else if (this.pendingFriendReqCard) this.declineIncomingFriendRequestCard();
       else this.declinePendingKnock();
     });
@@ -4286,7 +4862,37 @@ export class DesktopVisitManager {
       }
     });
 
-    // Bubble chat input (prevent mousedown on send button from blurring & collapsing popover early)
+    // Bubble chat input & local chat history drawer controls
+    const keepChatFocus = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    this.chatHistoryListEl?.addEventListener('mousedown', keepChatFocus);
+    this.coopChatHistoryListEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatSaveToggleEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatSaveToggleEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.toggleChatHistoryEnabled();
+    });
+    this.btnChatClearEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatClearEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleChatHistoryClearClick();
+    });
+    this.btnChatCloseEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnChatCloseEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleChatPopover(false);
+    });
+    this.btnCoopChatSaveToggleEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnCoopChatSaveToggleEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.toggleChatHistoryEnabled();
+    });
+    this.btnCoopChatClearEl?.addEventListener('mousedown', keepChatFocus);
+    this.btnCoopChatClearEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.handleChatHistoryClearClick();
+    });
     document.getElementById('btn-visit-desk-chat-send')?.addEventListener('mousedown', (e) => {
       e.preventDefault();
     });
@@ -4306,11 +4912,81 @@ export class DesktopVisitManager {
     });
     this.chatInputEl.addEventListener('blur', () => {
       window.setTimeout(() => {
-        if (this.chatOpen && document.activeElement !== this.chatInputEl) {
+        if (
+          this.chatOpen &&
+          document.activeElement !== this.chatInputEl &&
+          !(document.activeElement instanceof Node && this.chatPopoverEl.contains(document.activeElement))
+        ) {
           this.toggleChatPopover(false);
         }
       }, 150);
     });
+    window.addEventListener('pointerdown', this.handleDeskChatOutsidePointerDown, true);
+
+    // Unified In-Game Co-op Social Dock listeners (Inline left of volume in Fishing / Cafe / 4K Piano)
+    this.coopSocialInlineSlotEl?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.coopSocialInlineSlotEl?.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.btnCoopChatEl?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleCoopChatPopover(!this.coopChatOpen);
+    });
+    const handleCoopFriendBtnClick = (e: MouseEvent) => {
+      e.stopPropagation();
+      this.triggerCoopSocialFriendAction();
+    };
+    this.btnCoopFriendEl?.addEventListener('click', handleCoopFriendBtnClick);
+    this.btnCoopPopoverReqFriendEl?.addEventListener('click', handleCoopFriendBtnClick);
+    document.getElementById('btn-coop-fr-accept')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.replyFriendRequest(true);
+    });
+    document.getElementById('btn-coop-fr-decline')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.replyFriendRequest(false);
+    });
+    document.querySelectorAll<HTMLButtonElement>('#visit-coop-preset-grid [data-vcs-preset]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const presetId = btn.dataset.vcsPreset || '';
+        this.toggleCoopChatPopover(false);
+        if (presetId) this.sendPresetBubble(presetId);
+      });
+    });
+    document.getElementById('btn-visit-coop-chat-send')?.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+    document.getElementById('btn-visit-coop-chat-send')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.submitCoopChatInput();
+    });
+    this.coopChatInputEl?.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.submitCoopChatInput();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.toggleCoopChatPopover(false);
+      }
+    });
+    this.coopChatInputEl?.addEventListener('focus', () => {
+      if (this.host.isTauri) {
+        void invoke('set_visit_chat_focus', { focused: true }).catch(() => {});
+      }
+    });
+    this.coopChatInputEl?.addEventListener('blur', () => {
+      window.setTimeout(() => {
+        if (
+          this.coopChatOpen &&
+          document.activeElement !== this.coopChatInputEl &&
+          !(document.activeElement as HTMLElement | null)?.closest('#visit-coop-social-dock') &&
+          !(document.activeElement as HTMLElement | null)?.closest('#visit-coop-social-inline')
+        ) {
+          this.toggleCoopChatPopover(false);
+        }
+      }, 150);
+    });
+    window.addEventListener('pointerdown', this.handleCoopSocialOutsidePointerDown, true);
 
     // Guest cat direct mouse interactions:
     // - Hover rub on head/chin -> authentic native continuous petting + remote sync (`v_pet_move`)!
@@ -4813,8 +5489,10 @@ export class DesktopVisitManager {
     const gift = this.selectedNoteGift || '📝';
     if (this.room && !this.demoMode) {
       this.client.sendRelay({ t: 'v_note', text: txt, gift });
+      this.lastOutgoingNoteRecordId = this.recordChatMessage('self', 'note', txt, gift);
       this.showHostBubble(`${gift} 已把小纸条贴到 ${this.room.peer.nick} 桌面！`, 2600);
     } else {
+      this.lastOutgoingNoteRecordId = this.recordChatMessage('self', 'note', txt, gift);
       // Demo mode: pin immediately onto local desktop so user can see the sticky note live!
       this.pinStickyNote({
         fromNick: this.room?.peer.nick ?? '大橘猫',
@@ -4970,6 +5648,13 @@ export class DesktopVisitManager {
         case 'match-cancel':
           this.cancelRandomMatch();
           break;
+        case 'request-match-stats':
+          if (this.status === 'online') {
+            this.client.requestMatchStats();
+          } else if (this.doorPolicy !== 'dnd') {
+            this.syncConnectionLifecycle();
+          }
+          break;
         case 'friend-request':
           this.ensureConnectedForInteraction();
           this.sendFriendRequest();
@@ -5119,6 +5804,9 @@ export class DesktopVisitManager {
           }
           this.togglePianoInvitePopover(true);
           break;
+        case 'invite-coop-skill':
+          void this.inviteCoopPluginSkill(cmd);
+          break;
         case 'demo-knock':
           this.startLocalDemoKnock(cmd.breed ?? 'orange-tabby', cmd.nick ?? '大橘猫');
           break;
@@ -5199,6 +5887,10 @@ export class DesktopVisitManager {
         });
         this.guestEngine3d.showKeyBubbles = false;
         this.guestEngine3d.setTailKeyConfig('off', []);
+        this.guestEngine3d.setKnittingSuppressed(true);
+        this.guestEngine3d.setOnCustomCharacterLoaded(() => {
+          this.notifyGuestSkinReadyForAvatars();
+        });
         this.guestAppearanceCtrl = new VisitAppearance3DController(this.guestEngine3d);
       } catch (err) {
         console.warn('[desktopVisit] WebGL guest engine init failed:', err);
@@ -5234,6 +5926,7 @@ export class DesktopVisitManager {
     this.guestEngine3d.stop();
     // Release heavy peer Plaza GLB/sprite textures immediately while keeping the base WebGL context warm
     if (this.guestAppearanceCtrl) {
+      this.lastEmbeddedGuestAppearanceKey = '';
       this.guestAppearanceCtrl.apply(null, {
         fallbackSkin: this.resolveSkinByBreed('black'),
         fallbackNick: '',
@@ -5257,13 +5950,23 @@ export class DesktopVisitManager {
     }
     const resolvedBreed = breed ?? this.room?.peer.breed ?? this.pendingKnock?.fromBreed ?? 'orange-tabby';
     const resolvedNick = nick ?? this.room?.peer.nick ?? this.pendingKnock?.fromNick ?? '好友猫';
+    const matchedParts = this.getMatchedPeerCustomParts3D();
+    const partsSig = matchedParts
+      ? `${Object.keys(matchedParts).sort().join(',')}:${Object.values(matchedParts).reduce(
+          (acc, p) => acc + (p?.croppedDataUrl?.length || 0) + (p?.keepDynamicFace ? 1 : 0),
+          0,
+        )}`
+      : 'none';
+    const key = `${resolvedBreed}|${resolvedNick}|${this.focusActive ? 1 : 0}|${partsSig}|${JSON.stringify(this.peerAppearance ?? null)}`;
+    if (key === this.lastEmbeddedGuestAppearanceKey) return;
+    this.lastEmbeddedGuestAppearanceKey = key;
     this.guestAppearanceCtrl.apply(this.peerAppearance, {
       fallbackSkin: this.resolveSkinByBreed(resolvedBreed),
       fallbackNick: resolvedNick,
       fallbackCollar: resolvedBreed === 'orange-tabby' ? 'pink' : 'blue',
       fallbackTagMaterial: 'gold',
       forceHeadset: this.focusActive,
-      overrideCustomParts3D: this.getMatchedPeerCustomParts3D(),
+      overrideCustomParts3D: matchedParts,
       onPlazaPartsMissing: ({ skinId, shortCode }) => {
         this.requestPeerSkinParts(skinId, shortCode);
       },
@@ -5271,6 +5974,7 @@ export class DesktopVisitManager {
   }
 
   private disposeGuestEngine(): void {
+    this.lastEmbeddedGuestAppearanceKey = '';
     this.cancelGuestEngineIdleReclaim();
     this.cancelPendingGuestPeekBuild();
     this.clearCoopRemoteExitFailsafeTimer();
@@ -5311,10 +6015,12 @@ export class DesktopVisitManager {
     this.pendingKnock = knock;
     this.pendingPianoInvite = null;
     this.pendingGameInvite = null;
+    this.pendingPluginInvite = null;
     this.peerAppearance = sanitizeIncomingAppearance(knock.fromAppearance);
     this.phase = 'peeking';
     this.demoMode = isDemo;
     this.guestAside = false;
+    this.syncHostKnittingSuppression();
 
     if (this.guestEngine3d && this.guestEngine3d.isContextLost()) {
       this.disposeGuestEngine();
@@ -5494,6 +6200,7 @@ export class DesktopVisitManager {
   private showIncomingPianoInvite(invite: VisitPianoInvite): void {
     this.pendingFriendReqCard = null;
     this.pendingGameInvite = null;
+    this.pendingPluginInvite = null;
     const section: PianoCoopSection = invite.section === 'full' ? 'full' : 'highlight';
     this.pendingPianoInvite = { ...invite, section };
     const lanesLabel = formatPianoLanesLabel(invite.lanes);
@@ -5565,8 +6272,8 @@ export class DesktopVisitManager {
   }
 
   private showIncomingFriendRequestCard(req: VisitIncomingFriendRequest): void {
-    // Do not interrupt an active knock, piano invite, or game invite card
-    if (this.pendingKnock || this.pendingPianoInvite || this.pendingGameInvite) {
+    // Do not interrupt an active knock, piano invite, game invite, or plugin invite card
+    if (this.pendingKnock || this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
       this.showHostBubble(`💌 ${req.fromNick} 申请加你为好友，可到联机面板查看`, 4200);
       return;
     }
@@ -5588,12 +6295,18 @@ export class DesktopVisitManager {
       (r) => r.reqId === this.pendingFriendReqCard?.reqId || r.fromUid === this.pendingFriendReqCard?.fromUid,
     );
     if (stillExists) return;
-    if (this.incomingFriendRequests.length > 0 && !this.pendingKnock && !this.pendingPianoInvite && !this.pendingGameInvite) {
+    if (
+      this.incomingFriendRequests.length > 0 &&
+      !this.pendingKnock &&
+      !this.pendingPianoInvite &&
+      !this.pendingGameInvite &&
+      !this.pendingPluginInvite
+    ) {
       this.showIncomingFriendRequestCard(this.incomingFriendRequests[0]);
       return;
     }
     this.pendingFriendReqCard = null;
-    if (!this.pendingKnock && !this.pendingPianoInvite && !this.pendingGameInvite) {
+    if (!this.pendingKnock && !this.pendingPianoInvite && !this.pendingGameInvite && !this.pendingPluginInvite) {
       this.knockCardEl.classList.add('hidden');
       this.syncMainPriorityOnTop();
       this.host.requestLayoutRefresh();
@@ -5642,6 +6355,7 @@ export class DesktopVisitManager {
   private showIncomingGameInvite(invite: VisitGameInvite): void {
     this.pendingFriendReqCard = null;
     this.pendingPianoInvite = null;
+    this.pendingPluginInvite = null;
     this.pendingGameInvite = invite;
     const isCafe = invite.game === 'cafe';
     this.knockTitleEl.textContent = isCafe
@@ -5731,6 +6445,265 @@ export class DesktopVisitManager {
     this.broadcastState();
   }
 
+  private async showIncomingPluginInvite(raw: Record<string, unknown>): Promise<void> {
+    if (!this.room) return;
+    const roomId = this.room.roomId;
+    const pluginId = typeof raw.pluginId === 'string' ? raw.pluginId.trim() : '';
+    if (!pluginId) return;
+    const seq = ++this.pluginInviteSeq;
+    const skillCode = typeof raw.skillCode === 'string' ? raw.skillCode.trim().toUpperCase() : '';
+    const skillName =
+      typeof raw.skillName === 'string' && raw.skillName.trim()
+        ? raw.skillName.trim().slice(0, 48)
+        : pluginId;
+    const version = typeof raw.version === 'string' ? raw.version.trim() : '1.0.0';
+    let installed = false;
+    if (this.host.isTauri) {
+      try {
+        const list = await invoke<Array<{ id?: string; enabled?: boolean }>>('skills_list');
+        installed = Array.isArray(list) && list.some((s) => s?.id === pluginId);
+      } catch {
+        installed = false;
+      }
+    }
+    if (!this.room || this.room.roomId !== roomId || seq !== this.pluginInviteSeq) return;
+    const isDev = pluginId.startsWith('dev:');
+    const canOneClickInstall = !installed && !isDev && /^KCS-[A-Z0-9-]{3,24}$/.test(skillCode);
+
+    this.pendingFriendReqCard = null;
+    this.pendingPianoInvite = null;
+    this.pendingGameInvite = null;
+    this.pendingPluginInvite = {
+      fromUid: this.room.peer.uid,
+      fromNick: this.getPeerDisplayName(),
+      pluginId,
+      skillCode,
+      skillName,
+      version,
+      installed,
+    };
+
+    if (installed) {
+      this.knockTitleEl.textContent = `🎮 ${this.pendingPluginInvite.fromNick} 邀请你一起玩《${skillName}》！`;
+      this.btnAcceptEl.textContent = '🎮 接受加入';
+    } else if (canOneClickInstall) {
+      this.knockTitleEl.textContent = `🎮 ${this.pendingPluginInvite.fromNick} 邀请你一起玩《${skillName}》！（未安装）`;
+      this.btnAcceptEl.textContent = '✨ 一键安装并加入';
+    } else if (isDev) {
+      this.knockTitleEl.textContent = `🛠️ ${this.pendingPluginInvite.fromNick} 邀请联机测试本地开发技能《${skillName}》`;
+      this.btnAcceptEl.textContent = '尝试打开';
+    } else {
+      this.knockTitleEl.textContent = `🎮 ${this.pendingPluginInvite.fromNick} 邀请你玩《${skillName}》`;
+      this.btnAcceptEl.textContent = '去技能广场';
+    }
+    this.btnDeclineEl.textContent = '稍后';
+    this.knockCardEl.classList.remove('hidden');
+    this.syncMainPriorityOnTop();
+    catAudio.playAgentNotice('done');
+    this.host.requestLayoutRefresh();
+    this.onStageLayoutUpdated();
+    this.broadcastState();
+  }
+
+  private async acceptPluginInvite(): Promise<void> {
+    const invite = this.pendingPluginInvite;
+    this.pendingPluginInvite = null;
+    document.body.classList.remove('visit-knock-priority');
+    this.knockCardEl.classList.add('hidden');
+    this.syncMainPriorityOnTop();
+    if (!invite || !this.room) return;
+
+    let targetId = invite.pluginId;
+    if (!invite.installed) {
+      if (invite.pluginId.startsWith('dev:')) {
+        this.showHostBubble(`🛠️ 请先加载同名本地开发技能目录 (${invite.pluginId}) 再接受邀请`, 4200);
+        this.scheduleHitRectSync();
+        return;
+      }
+      if (!/^KCS-[A-Z0-9-]{3,24}$/.test(invite.skillCode)) {
+        if (this.host.isTauri) {
+          void invoke('skills_open_plaza_url', { cat: 'coop' }).catch(() => {});
+          this.showHostBubble(`🌐 已为你打开技能广场，可前往获取《${invite.skillName}》`, 3800);
+        } else {
+          this.showHostBubble(`⚠️ 未找到《${invite.skillName}》的官方技能码，无法自动安装`, 3800);
+        }
+        this.scheduleHitRectSync();
+        return;
+      }
+      if (!this.host.isTauri) {
+        this.showHostBubble(
+          `💻 网页预览端暂不支持下载技能包，请在 KuroCat 桌面端点击「一键安装并加入」(${invite.skillCode})`,
+          4800,
+        );
+        this.scheduleHitRectSync();
+        return;
+      }
+      this.showHostBubble(`⬇️ 正在安全安装《${invite.skillName}》(${invite.skillCode})…`, 5000);
+      try {
+        const res = await invoke<{ skill?: { id?: string } }>('skills_install', {
+          code: invite.skillCode,
+        });
+        if (res?.skill?.id) {
+          targetId = res.skill.id;
+        }
+      } catch (err) {
+        this.showHostBubble(`⚠️ 安装《${invite.skillName}》失败：${String(err || '')}`, 4600);
+        this.scheduleHitRectSync();
+        return;
+      }
+    }
+
+    this.clearOutgoingInvite(
+      Boolean(
+        this.outgoingInvite &&
+          !(this.outgoingInvite.kind === 'plugin' && this.outgoingInvite.pluginId === targetId),
+      ),
+    );
+    if (this.host.isTauri) {
+      this.autoJoinedPlugin = { id: targetId, at: Date.now() };
+      try {
+        await invoke('skills_open_window', { id: targetId });
+      } catch (err) {
+        this.autoJoinedPlugin = null;
+        this.showHostBubble(`⚠️ 打开《${invite.skillName}》失败：${String(err || '')}`, 4000);
+        this.scheduleHitRectSync();
+        return;
+      }
+    }
+    if (!this.demoMode && this.room) {
+      this.client.sendRelay({ t: 'v_plugin_invite_reply', pluginId: targetId, accept: true });
+    }
+    this.showHostBubble(`🎮 已加入《${invite.skillName}》联机！`, 2600);
+    this.scheduleHitRectSync();
+    this.broadcastState();
+  }
+
+  private async inviteCoopPluginSkill(info: {
+    pluginId: string;
+    skillCode: string;
+    skillName: string;
+    version: string;
+  }): Promise<void> {
+    if (!info.pluginId) return;
+    const cleanTitle = info.skillName.slice(0, 48);
+    if (this.room && !this.demoMode) {
+      const peerName = this.getPeerDisplayName();
+      this.setOutgoingInvite({
+        kind: 'plugin',
+        pluginId: info.pluginId,
+        title: cleanTitle,
+        peerNick: peerName,
+        sentAt: Date.now(),
+      });
+      this.outgoingPluginInvite = { id: info.pluginId, at: Date.now() };
+      this.autoJoinedPlugin = null;
+      this.client.sendRelay({
+        t: 'v_plugin_invite',
+        pluginId: info.pluginId,
+        skillCode: info.skillCode || '',
+        skillName: cleanTitle,
+        version: info.version || '1.0.0',
+        meta: {},
+      });
+      this.lastNotice = `🎮 已向 ${peerName} 发出《${cleanTitle}》联机邀请，等待对方点击接受…`;
+      this.lastNoticeKind = 'waiting';
+      this.broadcastState();
+      return;
+    }
+    if (this.host.isTauri) {
+      this.clearOutgoingInvite(false);
+      try {
+        await invoke('skills_open_window', { id: info.pluginId });
+      } catch (err) {
+        this.showHostBubble(`⚠️ 打开《${info.skillName}》失败：${String(err || '')}`, 3600);
+      }
+    }
+  }
+
+  private async refreshToyPopoverCoopSkills(): Promise<void> {
+    if (!this.toyPopoverEl) return;
+    this.toyPopoverEl.querySelectorAll('.vt-coop-skill-btn').forEach((el) => el.remove());
+    if (!this.host.isTauri) return;
+    try {
+      const list = await invoke<
+        Array<{
+          id?: string;
+          code?: string;
+          version?: string;
+          enabled?: boolean;
+          permissions?: string[];
+          name?: Record<string, string>;
+        }>
+      >('skills_list');
+      if (!Array.isArray(list)) return;
+      const coopSkills = list.filter(
+        (s) =>
+          s &&
+          s.id &&
+          s.enabled !== false &&
+          Array.isArray(s.permissions) &&
+          s.permissions.includes('visit.coop'),
+      );
+      const snapBtn = this.toyPopoverEl.querySelector('#btn-toy-snap');
+      for (const s of coopSkills.slice(0, 6)) {
+        const title =
+          s.name?.['zh-CN'] ||
+          s.name?.['en-US'] ||
+          (s.name ? Object.values(s.name)[0] : '') ||
+          s.code ||
+          s.id!;
+        const liveRooms = this.matchLobbyStats?.pluginRooms?.[s.id!] || 0;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'vt-btn accent vt-coop-skill-btn';
+        btn.title =
+          liveRooms > 0
+            ? `邀请好友一起玩《${title}》· 当前 ${liveRooms} 房热玩中`
+            : `邀请好友一起玩《${title}》`;
+        btn.textContent = liveRooms > 0 ? `🎮 ${title.slice(0, 6)} · ${liveRooms}房` : `🎮 ${title.slice(0, 8)}`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.toggleToyPopover(false);
+          void this.inviteCoopPluginSkill({
+            pluginId: s.id!,
+            skillCode: s.code || '',
+            skillName: title,
+            version: s.version || '1.0.0',
+          });
+        });
+        if (snapBtn) {
+          this.toyPopoverEl.insertBefore(btn, snapBtn);
+        } else {
+          this.toyPopoverEl.appendChild(btn);
+        }
+      }
+      if (this.toysOpen) {
+        this.repositionVisitFloatingControls();
+        this.scheduleHitRectSync();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private declinePluginInvite(): void {
+    const invite = this.pendingPluginInvite;
+    this.pendingPluginInvite = null;
+    document.body.classList.remove('visit-knock-priority');
+    this.knockCardEl.classList.add('hidden');
+    this.syncMainPriorityOnTop();
+    if (invite && this.room && !this.demoMode) {
+      this.client.sendRelay({
+        t: 'v_plugin_invite_reply',
+        pluginId: invite.pluginId,
+        accept: false,
+      });
+    }
+    this.host.requestLayoutRefresh();
+    this.onStageLayoutUpdated();
+    this.broadcastState();
+  }
+
   private enterVisitingRoom(room: VisitRoomState, isDemo: boolean): void {
     this.stopKnockHopLoop();
     this.clearOutgoingInvite(false);
@@ -5739,6 +6712,11 @@ export class DesktopVisitManager {
     this.pendingKnock = null;
     this.pendingPianoInvite = null;
     this.pendingGameInvite = null;
+    this.pendingPluginInvite = null;
+    this.autoJoinedPlugin = null;
+    this.outgoingPluginInvite = null;
+    this.cachedPeerPortraitDataUrl = null;
+    this.cachedPeerPawDataUrl = null;
     this.peerAppearance = keptAppearance;
     this.skinPartsAssembler.clear();
     this.lastSkinPartsReqSentAt.clear();
@@ -5755,6 +6733,7 @@ export class DesktopVisitManager {
     this.guestDockMode = 'beside';
     this.peerGuestProp = isDemo ? this.myGuestProp : 'cushion';
     this.guestTailPokeTimes = [];
+    this.syncHostKnittingSuppression();
     this.host.onVisitEnteredLive?.();
     if (!isDemo && !room.anonymous && UID_PATTERN.test(room.peer.uid)) {
       this.recentFriends = rememberRecentFriend(room.peer.uid, room.peer.nick);
@@ -5805,17 +6784,31 @@ export class DesktopVisitManager {
         this.requestPeerSkinParts(this.peerAppearance.skin?.id || 'custom');
       }
       this.client.sendRelay({ t: 'v_prop', prop: this.myGuestProp });
+      const joinedRoomId = room.roomId;
+      const initialKey = this.lastSentAppearanceKey;
       window.setTimeout(() => {
-        this.sendHostAppearanceIfInRoom(true);
-        if (this.room && !this.demoMode) {
+        if (this.room?.roomId === joinedRoomId && !this.demoMode) {
           this.client.sendRelay({ t: 'v_prop', prop: this.myGuestProp });
         }
       }, 600);
+      // Wait past visit-relay's 1.5s skin_tokens refill before backup appearance resend (and skip if user already switched skins!)
+      this.joinAppearanceResendTimer = window.setTimeout(() => {
+        this.joinAppearanceResendTimer = null;
+        if (
+          this.room?.roomId === joinedRoomId &&
+          !this.demoMode &&
+          this.lastSentAppearanceKey === initialKey &&
+          this.appearanceSendTimer === null
+        ) {
+          this.sendHostAppearanceIfInRoom(true);
+        }
+      }, 1800);
     }
 
     this.showGuestBubble(`嗨 ${this.myNick}！我来串门啦 🐾`, 3200);
     this.spawnHearts(true, 5);
     this.playPurrBurst('normal');
+    this.loadChatHistoryForRoom(room, isDemo);
 
     if (isDemo) {
       this.startDemoCompanionLoop();
@@ -5869,12 +6862,21 @@ export class DesktopVisitManager {
       'visit-bubble-priority',
       'visit-outgoing-invite-priority',
     );
+    this.clearJoinAppearanceResendTimer();
     if (this.appearanceSendTimer !== null) {
       window.clearTimeout(this.appearanceSendTimer);
       this.appearanceSendTimer = null;
     }
     this.lastSentAppearanceKey = '';
     this.lastSentPlazaShortCode = '';
+    this.lastSkinSentAtMs = 0;
+    this.lastEmbeddedGuestAppearanceKey = '';
+    if (this.guestSkinReadyTimer !== null) {
+      window.clearTimeout(this.guestSkinReadyTimer);
+      this.guestSkinReadyTimer = null;
+    }
+    this.clearPeerSkillPose();
+    this.pluginInviteSeq++;
     clearVisitPlazaSkinCache();
     this.hidePeerCursorOnHost();
     this.sendCursorLeaveGuest();
@@ -5899,11 +6901,18 @@ export class DesktopVisitManager {
     this.pendingKnock = null;
     this.pendingPianoInvite = null;
     this.pendingGameInvite = null;
+    this.pendingPluginInvite = null;
+    this.autoJoinedPlugin = null;
+    this.outgoingPluginInvite = null;
+    this.cachedPeerPortraitDataUrl = null;
+    this.cachedPeerPawDataUrl = null;
     this.lastInvitedCustomPiece = null;
     this.peerAppearance = null;
     this.clearPeerCustomPartsState();
     this.scoreAssembler.clear();
     this.room = null;
+    this.resetSessionChatHistory();
+    this.syncHostKnittingSuppression();
 
     this.layerEl.dataset.phase = 'idle';
     this.guestCanvasEl.classList.add('hidden');
@@ -6019,6 +7028,106 @@ export class DesktopVisitManager {
     }
   }
 
+  private handleMatchedVibeAutoLaunch(room: VisitRoomState): void {
+    const roomId = room.roomId;
+    const autoVibe = room.autoStartVibe;
+    if (autoVibe) {
+      if (autoVibe === 'fishing' || autoVibe === 'cafe') {
+        const label = autoVibe === 'cafe' ? '☕ 双猫咖啡厅' : '🎣 双猫钓鱼';
+        this.showHostBubble(`🎉 双方同选 ${label}，直接开局！`, 2600);
+        window.setTimeout(() => {
+          if (this.room?.roomId === roomId) {
+            this.launchCoopGameWindow(autoVibe);
+          }
+        }, 450);
+        return;
+      }
+      if (autoVibe === 'piano') {
+        if (room.role === 'host') {
+          this.showHostBubble('🎹 双方同选 4K 音游！选首曲子立刻开弹~', 3200);
+          window.setTimeout(() => {
+            if (this.room?.roomId === roomId) {
+              this.togglePianoInvitePopover(true);
+            }
+          }, 450);
+        } else {
+          this.showHostBubble('🎹 双方同选 4K 音游！等待对方选曲，也可随时发起~', 3200);
+        }
+        return;
+      }
+      if (autoVibe.startsWith('plugin:')) {
+        const pid = autoVibe.slice('plugin:'.length);
+        window.setTimeout(() => {
+          if (this.room?.roomId !== roomId) return;
+          void this.autoLaunchOrInvitePluginById(pid, false, true);
+        }, 450);
+        return;
+      }
+    }
+
+    const sug = room.suggestedVibe;
+    if (sug && room.suggestedBy === room.role) {
+      if (sug === 'fishing' || sug === 'cafe') {
+        window.setTimeout(() => {
+          if (this.room?.roomId === roomId) {
+            this.inviteOrOpenCoopGame(sug);
+          }
+        }, 550);
+      } else if (sug === 'piano') {
+        this.showHostBubble('🎹 匹配成功！选首曲子邀请对方一起 4K 弹琴吧~', 3200);
+        window.setTimeout(() => {
+          if (this.room?.roomId === roomId) {
+            this.togglePianoInvitePopover(true);
+          }
+        }, 550);
+      } else if (sug.startsWith('plugin:')) {
+        const pid = sug.slice('plugin:'.length);
+        window.setTimeout(() => {
+          if (this.room?.roomId === roomId) {
+            void this.autoLaunchOrInvitePluginById(pid, true, false);
+          }
+        }, 550);
+      }
+    }
+  }
+
+  private async autoLaunchOrInvitePluginById(
+    pluginId: string,
+    sendInvite: boolean,
+    isAutoStart = false,
+  ): Promise<void> {
+    if (!this.host.isTauri || !this.room) return;
+    try {
+      const list = await invoke<
+        Array<{ id?: string; code?: string; version?: string; name?: Record<string, string> }>
+      >('skills_list');
+      const hit = Array.isArray(list) ? list.find((s) => s?.id === pluginId) : undefined;
+      if (!hit || !hit.id) return;
+      const title =
+        hit.name?.['zh-CN'] ||
+        hit.name?.['en-US'] ||
+        (hit.name ? Object.values(hit.name)[0] : '') ||
+        hit.code ||
+        hit.id;
+      if (isAutoStart) {
+        this.showHostBubble(`🎉 双方同选「${title}」，直接开局！`, 2600);
+      }
+      if (sendInvite) {
+        await this.inviteCoopPluginSkill({
+          pluginId: hit.id,
+          skillCode: hit.code || '',
+          skillName: title,
+          version: hit.version || '1.0.0',
+        });
+      } else {
+        this.autoJoinedPlugin = { id: hit.id, at: Date.now() };
+        await invoke('skills_open_window', { id: hit.id });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   public startRandomMatch(vibe: VisitMatchVibe = 'any'): void {
     this.ensureConnectedForInteraction();
     if (this.status !== 'online') {
@@ -6086,16 +7195,19 @@ export class DesktopVisitManager {
         return;
       }
       this.showHostBubble(`💬 ${matchedPreset.text}`, 3200);
+      this.lastOutgoingBubbleRecordId = this.recordChatMessage('self', 'bubble', matchedPreset.text);
       this.client.sendRelay({ t: 'v_bubble', presetId: matchedPreset.id, text: matchedPreset.text });
       return;
     }
     this.showHostBubble(`💬 ${txt}`, 3200);
+    this.lastOutgoingBubbleRecordId = this.recordChatMessage('self', 'bubble', txt);
     if (this.room && !this.demoMode) {
       this.client.sendRelay({ t: 'v_bubble', text: txt });
     } else if (this.demoMode) {
       window.setTimeout(() => {
         if (this.phase === 'visiting' && this.demoMode) {
           this.showGuestBubble('收到啦喵！一起冲 🐾', 2600);
+          this.recordChatMessage('peer', 'bubble', '收到啦喵！一起冲 🐾');
         }
       }, 650);
     }
@@ -6104,8 +7216,252 @@ export class DesktopVisitManager {
   private submitChatInput(): void {
     const txt = this.chatInputEl.value.trim().slice(0, 24);
     this.chatInputEl.value = '';
-    this.toggleChatPopover(false);
+    if (txt) {
+      this.sendBubble(txt);
+      if (this.chatOpen) {
+        this.chatInputEl.focus();
+      }
+    } else {
+      this.toggleChatPopover(false);
+    }
+  }
+
+  public isChatInputFocused(): boolean {
+    const ae = document.activeElement;
+    if (!ae) return false;
+    return (
+      (this.coopChatOpen && ae === this.coopChatInputEl) ||
+      (this.chatOpen && ae === this.chatInputEl) ||
+      (this.noteOpen && ae === this.noteInputEl)
+    );
+  }
+
+  public closeCoopChatPopover(): void {
+    this.toggleCoopChatPopover(false);
+  }
+
+  private isCoopSocialDockActive(): boolean {
+    if (this.phase !== 'visiting' || !this.room) return false;
+    return Boolean(this.host.getActiveCoopGame?.() || this.host.isPianoActive());
+  }
+
+  private submitCoopChatInput(): void {
+    if (!this.coopChatInputEl) return;
+    const txt = this.coopChatInputEl.value.trim().slice(0, 24);
+    this.coopChatInputEl.value = '';
+    this.toggleCoopChatPopover(false);
     if (txt) this.sendBubble(txt);
+  }
+
+  private triggerCoopSocialFriendAction(): void {
+    if (!this.room || this.demoMode) return;
+    if (this.room.anonymous) {
+      if (this.room.friendState === 'received') {
+        this.replyFriendRequest(true);
+      } else if (this.room.friendState !== 'sent' && !this.room.friendReqUsed) {
+        this.sendFriendRequest();
+      }
+      this.syncCoopSocialDockUI();
+      return;
+    }
+    const peerUid = this.room.peer.uid;
+    const alreadySaved = this.savedFriends.some((f) => f.uid === peerUid);
+    if (alreadySaved || !UID_PATTERN.test(peerUid) || this.uidFriendReqSentRoomId === this.room.roomId) {
+      return;
+    }
+    this.uidFriendReqSentRoomId = this.room.roomId;
+    this.client.sendUidFriendRequest(peerUid, '一起联机玩得很开心呀~');
+    this.showHostBubble('⭐ 已向对方发送好友申请，等待同意…', 3000);
+    this.syncCoopSocialDockUI();
+  }
+
+  private toggleCoopChatPopover(open: boolean): void {
+    if (open && !this.isCoopSocialDockActive()) return;
+    if (this.coopChatOpen === open) return;
+    this.coopChatOpen = open;
+    this.coopChatPopoverEl?.classList.toggle('hidden', !open);
+    this.btnCoopChatEl?.classList.toggle('active', open);
+    if (open) {
+      this.clearUnreadChatCount();
+      this.renderChatHistoryViews(true);
+      this.syncCoopSocialDockUI();
+      const freeUnlocked = !this.room || this.room.freeChatUnlocked !== false;
+      if (freeUnlocked) {
+        if (this.host.isTauri) {
+          void invoke('set_visit_chat_focus', { focused: true }).catch(() => {});
+        }
+        window.setTimeout(() => this.coopChatInputEl?.focus(), 40);
+      }
+    } else {
+      this.resetChatClearConfirm();
+      if (document.activeElement === this.coopChatInputEl) {
+        this.coopChatInputEl?.blur();
+      }
+      if (this.host.isTauri && !this.chatOpen && !this.noteOpen && !this.pianoInvitePopoverOpen) {
+        void invoke('set_visit_chat_focus', { focused: false }).catch(() => {});
+      }
+    }
+    this.syncMainPriorityOnTop();
+    this.scheduleHitRectSync();
+  }
+
+  private pushCoopSocialBubble(who: 'self' | 'peer', text: string, ms = 3600): void {
+    if (!this.coopBubbleFeedEl) return;
+    const clean = text.trim();
+    if (!clean) return;
+    const item = document.createElement('div');
+    item.className = `vcsd-bubble ${who === 'peer' ? 'is-peer' : 'is-self'}`;
+    const whoEl = document.createElement('span');
+    whoEl.className = 'vcsd-bubble-who';
+    whoEl.textContent = who === 'peer' ? `${this.getPeerDisplayName()}：` : '我：';
+    const bodyEl = document.createElement('span');
+    bodyEl.textContent = clean.replace(/^💬\s*/, '');
+    item.append(whoEl, bodyEl);
+    this.coopBubbleFeedEl.appendChild(item);
+    while (this.coopBubbleFeedEl.children.length > 3) {
+      this.coopBubbleFeedEl.firstElementChild?.remove();
+    }
+    const holdMs = Math.max(2200, Math.min(6000, ms));
+    window.setTimeout(() => {
+      item.classList.add('is-fading');
+      window.setTimeout(() => item.remove(), 260);
+    }, holdMs);
+  }
+
+  private mountCoopSocialInlineButtons(active: boolean): void {
+    const slot = this.coopSocialInlineSlotEl;
+    const dock = this.coopSocialDockEl;
+    if (!slot || !dock) return;
+    if (!active) {
+      slot.classList.add('hidden');
+      if (slot.parentElement !== dock) {
+        dock.appendChild(slot);
+      }
+      return;
+    }
+
+    const activeCoop = this.host.getActiveCoopGame?.() ?? null;
+    let anchor: HTMLElement | null = null;
+    if (activeCoop === 'fishing' || activeCoop === 'cafe') {
+      anchor = document.querySelector<HTMLElement>('#visit-coop-desktop-layer [data-role="dp-mute"]');
+    } else if (this.host.isPianoActive()) {
+      anchor = document.querySelector<HTMLElement>('#piano-top-bar .kc-piano-exit-btn');
+    }
+
+    if (anchor && anchor.parentElement) {
+      if (slot.parentElement !== anchor.parentElement || slot.nextElementSibling !== anchor) {
+        anchor.parentElement.insertBefore(slot, anchor);
+      }
+      slot.classList.remove('hidden');
+    } else {
+      slot.classList.add('hidden');
+      if (slot.parentElement !== dock) {
+        dock.appendChild(slot);
+      }
+    }
+  }
+
+  private syncCoopSocialDockUI(): void {
+    if (!this.coopSocialDockEl) return;
+    const active = this.isCoopSocialDockActive();
+    document.documentElement.classList.toggle('visit-coop-social-active', active);
+    this.mountCoopSocialInlineButtons(active);
+    if (!active) {
+      if (this.coopChatOpen) {
+        this.toggleCoopChatPopover(false);
+      }
+      this.coopSocialDockEl.classList.add('hidden');
+      this.coopFriendReqToastEl?.classList.add('hidden');
+      if (this.coopBubbleFeedEl && this.coopBubbleFeedEl.childElementCount > 0) {
+        this.coopBubbleFeedEl.textContent = '';
+      }
+      return;
+    }
+
+    const room = this.room!;
+    const isAnon = Boolean(room.anonymous);
+    const freeUnlocked = room.freeChatUnlocked !== false || this.demoMode;
+    const fState = room.friendState ?? (isAnon ? 'none' : 'friends');
+    const alreadySaved = !isAnon && this.savedFriends.some((f) => f.uid === room.peer.uid);
+    const uidReqSent = !isAnon && this.uidFriendReqSentRoomId === room.roomId;
+
+    this.coopSocialDockEl.classList.remove('hidden');
+
+    // Sync chat popover stranger-presets vs free-input state
+    this.coopPresetWrapEl?.classList.toggle('hidden', freeUnlocked);
+    this.coopFreeRowEl?.classList.toggle('hidden', !freeUnlocked);
+    if (this.coopChatOpen && freeUnlocked && this.host.isTauri && document.activeElement !== this.coopChatInputEl) {
+      void invoke('set_visit_chat_focus', { focused: true }).catch(() => {});
+    }
+
+    // Sync incoming friend request toast (anonymous blind-box phase)
+    const showIncomingToast = isAnon && fState === 'received' && !this.demoMode;
+    this.coopFriendReqToastEl?.classList.toggle('hidden', !showIncomingToast);
+    if (showIncomingToast && this.coopFriendReqTextEl) {
+      const nick = room.incomingFriendReqNick || this.getPeerDisplayName();
+      this.coopFriendReqTextEl.textContent = `⭐ ${nick} 想和你互加好友`;
+    }
+
+    // Sync compact inline Add Friend button inside topbar (left of volume) & inside stranger preset popover
+    const showFriendBtn = !this.demoMode && (isAnon || (!alreadySaved && UID_PATTERN.test(room.peer.uid)));
+    if (this.btnCoopFriendEl) {
+      this.btnCoopFriendEl.classList.toggle('hidden', !showFriendBtn);
+      this.btnCoopFriendEl.classList.remove('is-received');
+      if (showFriendBtn) {
+        if (isAnon) {
+          if (fState === 'received') {
+            this.btnCoopFriendEl.textContent = '⭐同意';
+            this.btnCoopFriendEl.disabled = false;
+            this.btnCoopFriendEl.classList.add('is-received');
+            this.btnCoopFriendEl.title = '对方发来好友申请，点击同意并解锁自由聊天';
+          } else if (fState === 'sent') {
+            this.btnCoopFriendEl.textContent = '⏳';
+            this.btnCoopFriendEl.disabled = true;
+            this.btnCoopFriendEl.title = '已发送好友申请，等待对方同意';
+          } else if (fState === 'declined' || room.friendReqUsed) {
+            this.btnCoopFriendEl.textContent = '✓';
+            this.btnCoopFriendEl.disabled = true;
+            this.btnCoopFriendEl.title = '本局已使用过 1 次好友申请';
+          } else {
+            this.btnCoopFriendEl.textContent = '⭐';
+            this.btnCoopFriendEl.disabled = false;
+            this.btnCoopFriendEl.title = '申请互加好友，解锁自由打字聊天';
+          }
+        } else if (uidReqSent) {
+          this.btnCoopFriendEl.textContent = '⏳';
+          this.btnCoopFriendEl.disabled = true;
+          this.btnCoopFriendEl.title = '已发送好友申请，等待对方同意';
+        } else {
+          this.btnCoopFriendEl.textContent = '⭐';
+          this.btnCoopFriendEl.disabled = false;
+          this.btnCoopFriendEl.title = '发送好友申请，方便下次一键敲门';
+        }
+      }
+    }
+
+    if (this.btnCoopPopoverReqFriendEl) {
+      const showPopFriend = isAnon && !this.demoMode;
+      this.btnCoopPopoverReqFriendEl.classList.toggle('hidden', !showPopFriend);
+      if (showPopFriend) {
+        if (fState === 'received') {
+          this.btnCoopPopoverReqFriendEl.textContent = '⭐ 同意互加好友（解锁自由聊）';
+          this.btnCoopPopoverReqFriendEl.disabled = false;
+        } else if (fState === 'sent') {
+          this.btnCoopPopoverReqFriendEl.textContent = '⏳ 好友申请已发送，等待同意…';
+          this.btnCoopPopoverReqFriendEl.disabled = true;
+        } else if (fState === 'declined' || room.friendReqUsed) {
+          this.btnCoopPopoverReqFriendEl.textContent = '本局已申请过好友（1/1）';
+          this.btnCoopPopoverReqFriendEl.disabled = true;
+        } else {
+          this.btnCoopPopoverReqFriendEl.textContent = '⭐ 申请加好友（解锁自由聊）';
+          this.btnCoopPopoverReqFriendEl.disabled = false;
+        }
+      }
+    }
+
+    if (this.host.isPianoActive()) {
+      this.scheduleHitRectSync();
+    }
   }
 
   private hasAnyPopoverOpen(): boolean {
@@ -6178,7 +7534,10 @@ export class DesktopVisitManager {
     }
     this.toysOpen = open;
     this.toyPopoverEl.classList.toggle('hidden', !open);
-    if (open) this.repositionVisitFloatingControls();
+    if (open) {
+      void this.refreshToyPopoverCoopSkills();
+      this.repositionVisitFloatingControls();
+    }
     this.syncMainPriorityOnTop();
     if (!open) this.scheduleHoverPillFade();
     this.scheduleHitRectSync();
@@ -6217,13 +7576,18 @@ export class DesktopVisitManager {
       this.togglePosePopover(false);
       this.togglePropPopover(false);
       this.togglePianoInvitePopover(false);
+      this.clearUnreadChatCount();
       this.syncHostHoverPillUI();
+      this.renderChatHistoryViews(true);
       this.wakeHoverPill(true);
+    } else {
+      this.resetChatClearConfirm();
     }
     this.chatOpen = open;
     this.chatPopoverEl.classList.toggle('hidden', !open);
     if (open) this.repositionVisitFloatingControls();
     this.syncMainPriorityOnTop();
+    this.host.requestLayoutRefresh();
     if (this.host.isTauri) {
       void invoke('set_visit_chat_focus', { focused: open || this.noteOpen }).catch(() => {});
     }
@@ -6232,10 +7596,327 @@ export class DesktopVisitManager {
       if (freeUnlocked) {
         window.setTimeout(() => this.chatInputEl.focus(), 40);
       }
+      window.setTimeout(() => {
+        if (this.chatOpen) {
+          this.repositionVisitFloatingControls();
+          this.syncHitRectsNow();
+        }
+      }, 160);
     } else {
       this.scheduleHoverPillFade();
     }
     this.scheduleHitRectSync();
+  }
+
+  // ─── Local-Only Visit Chat History (Zero Server Storage) ───
+
+  private initChatHistorySync(): void {
+    void listVisitChatHistory(null).then((res) => {
+      this.chatHistoryEnabled = res.enabled;
+      this.renderChatHistoryViews(false);
+    });
+    if (this.host.isTauri) {
+      void listen<VisitChatHistoryUpdatedEvent>(VISIT_CHAT_HISTORY_UPDATED_EVENT, (ev) => {
+        const payload = ev.payload;
+        if (!payload) return;
+        this.chatHistoryEnabled = payload.enabled !== false;
+        const persistUid = this.getPersistablePeerUid();
+        if (persistUid && (!payload.peerUid || payload.peerUid === persistUid)) {
+          const seq = ++this.chatHistoryLoadSeq;
+          void listVisitChatHistory(persistUid).then((res) => {
+            if (seq !== this.chatHistoryLoadSeq || this.getPersistablePeerUid() !== persistUid) return;
+            this.chatHistoryEnabled = res.enabled;
+            this.currentChatRecords = res.records.slice(-VISIT_CHAT_MAX_PER_PEER);
+            this.renderChatHistoryViews(false);
+          });
+        } else {
+          this.renderChatHistoryViews(false);
+        }
+      }).then((unlisten) => {
+        this.chatHistoryUnlisten = unlisten;
+      });
+    }
+  }
+
+  private getPersistablePeerUid(): string | null {
+    if (this.phase !== 'visiting' || !this.room || this.demoMode || this.room.anonymous) return null;
+    return UID_PATTERN.test(this.room.peer.uid) ? this.room.peer.uid : null;
+  }
+
+  private loadChatHistoryForRoom(room: VisitRoomState, isDemo: boolean): void {
+    this.resetChatClearConfirm();
+    this.unreadChatCount = 0;
+    this.lastOutgoingBubbleRecordId = null;
+    this.lastOutgoingNoteRecordId = null;
+    this.currentChatRecords = [];
+    this.syncUnreadChatBadges();
+    const seq = ++this.chatHistoryLoadSeq;
+    const persistUid = !isDemo && !room.anonymous && UID_PATTERN.test(room.peer.uid) ? room.peer.uid : null;
+    if (!persistUid) {
+      void listVisitChatHistory(null).then((res) => {
+        if (seq !== this.chatHistoryLoadSeq) return;
+        this.chatHistoryEnabled = res.enabled;
+        this.renderChatHistoryViews(false);
+      });
+      this.renderChatHistoryViews(false);
+      return;
+    }
+    this.renderChatHistoryViews(false);
+    void listVisitChatHistory(persistUid).then((res) => {
+      if (seq !== this.chatHistoryLoadSeq || this.room?.roomId !== room.roomId) return;
+      this.chatHistoryEnabled = res.enabled;
+      const merged = new Map<string, VisitChatRecord>();
+      for (const r of res.records) merged.set(r.id, r);
+      for (const r of this.currentChatRecords) merged.set(r.id, r);
+      this.currentChatRecords = Array.from(merged.values())
+        .sort((a, b) => a.ts - b.ts)
+        .slice(-VISIT_CHAT_MAX_PER_PEER);
+      this.renderChatHistoryViews(true);
+    });
+  }
+
+  private resetSessionChatHistory(): void {
+    this.chatHistoryLoadSeq += 1;
+    this.resetChatClearConfirm();
+    this.currentChatRecords = [];
+    this.unreadChatCount = 0;
+    this.lastOutgoingBubbleRecordId = null;
+    this.lastOutgoingNoteRecordId = null;
+    this.syncUnreadChatBadges();
+    this.renderChatHistoryViews(false);
+  }
+
+  private promoteSessionChatHistoryToFriend(peerUid: string): void {
+    if (!UID_PATTERN.test(peerUid)) return;
+    const sessionRecords = [...this.currentChatRecords];
+    const seq = ++this.chatHistoryLoadSeq;
+    const syncAfterPromote = () => {
+      void listVisitChatHistory(peerUid).then((res) => {
+        if (seq !== this.chatHistoryLoadSeq || this.getPersistablePeerUid() !== peerUid) return;
+        this.chatHistoryEnabled = res.enabled;
+        const merged = new Map<string, VisitChatRecord>();
+        for (const r of res.records) merged.set(r.id, r);
+        for (const r of this.currentChatRecords) merged.set(r.id, r);
+        this.currentChatRecords = Array.from(merged.values())
+          .sort((a, b) => a.ts - b.ts)
+          .slice(-VISIT_CHAT_MAX_PER_PEER);
+        this.renderChatHistoryViews(true);
+      });
+    };
+    if (this.chatHistoryEnabled && sessionRecords.length > 0) {
+      void appendVisitChatBatch(peerUid, sessionRecords).finally(syncAfterPromote);
+    } else {
+      syncAfterPromote();
+    }
+  }
+
+  private recordChatMessage(
+    dir: VisitChatDirection,
+    kind: VisitChatKind,
+    rawText: string,
+    gift?: string,
+  ): string | null {
+    const text = rawText.trim().slice(0, 80);
+    if (!text) return null;
+    const rec: VisitChatRecord = {
+      id: createVisitChatRecordId(),
+      dir,
+      kind,
+      text,
+      ts: Date.now(),
+      senderNick: dir === 'self' ? this.myNick : this.getPeerDisplayName(),
+      ...(gift ? { gift: gift.slice(0, 8) } : {}),
+    };
+    this.currentChatRecords.push(rec);
+    if (this.currentChatRecords.length > VISIT_CHAT_MAX_PER_PEER) {
+      this.currentChatRecords = this.currentChatRecords.slice(-VISIT_CHAT_MAX_PER_PEER);
+    }
+    const persistUid = this.getPersistablePeerUid();
+    if (persistUid && this.chatHistoryEnabled) {
+      void appendVisitChatRecord(persistUid, rec);
+    }
+    if (dir === 'peer' && !this.chatOpen && !this.coopChatOpen) {
+      this.unreadChatCount = Math.min(99, this.unreadChatCount + 1);
+      this.syncUnreadChatBadges();
+    }
+    this.renderChatHistoryViews(true);
+    return rec.id;
+  }
+
+  private syncModeratedChatRecord(kind: VisitChatKind, moderatedText: string): void {
+    const clean = moderatedText.trim().slice(0, 80);
+    if (!clean) return;
+    const targetId = kind === 'note' ? this.lastOutgoingNoteRecordId : this.lastOutgoingBubbleRecordId;
+    if (!targetId) return;
+    const rec = [...this.currentChatRecords].reverse().find((r) => r.id === targetId);
+    if (rec) {
+      rec.text = clean;
+      this.renderChatHistoryViews(false);
+    }
+    const persistUid = this.getPersistablePeerUid();
+    if (persistUid && this.chatHistoryEnabled) {
+      void updateVisitChatRecordText(persistUid, targetId, clean);
+    }
+  }
+
+  private clearUnreadChatCount(): void {
+    if (this.unreadChatCount === 0) return;
+    this.unreadChatCount = 0;
+    this.syncUnreadChatBadges();
+  }
+
+  private syncUnreadChatBadges(): void {
+    const label = this.unreadChatCount > 99 ? '99+' : this.unreadChatCount > 0 ? String(this.unreadChatCount) : '';
+    const badges = [this.chatPillBadgeEl, this.coopChatBadgeEl];
+    for (const el of badges) {
+      if (!el) continue;
+      el.textContent = label;
+      el.classList.toggle('hidden', this.unreadChatCount <= 0);
+    }
+  }
+
+  private resetChatClearConfirm(): void {
+    this.chatClearConfirmUntil = 0;
+    if (this.chatClearConfirmTimer !== null) {
+      window.clearTimeout(this.chatClearConfirmTimer);
+      this.chatClearConfirmTimer = null;
+    }
+    for (const btn of [this.btnChatClearEl, this.btnCoopChatClearEl]) {
+      if (!btn) continue;
+      btn.classList.remove('is-confirm');
+      btn.textContent = '🗑️';
+    }
+  }
+
+  private async toggleChatHistoryEnabled(): Promise<void> {
+    const next = await setVisitChatHistoryEnabled(!this.chatHistoryEnabled);
+    this.chatHistoryEnabled = next;
+    this.renderChatHistoryViews(false);
+    this.showHostBubble(
+      next ? '💾 已开启本机留存（仅存本机，服务端不存）' : '🫥 已切换阅后即焚（后续聊天不写入本机）',
+      2400,
+    );
+  }
+
+  private async handleChatHistoryClearClick(): Promise<void> {
+    if (this.currentChatRecords.length === 0) return;
+    const now = Date.now();
+    if (now > this.chatClearConfirmUntil) {
+      this.chatClearConfirmUntil = now + 3500;
+      for (const btn of [this.btnChatClearEl, this.btnCoopChatClearEl]) {
+        if (!btn) continue;
+        btn.classList.add('is-confirm');
+        btn.textContent = '确认?';
+      }
+      if (this.chatClearConfirmTimer !== null) window.clearTimeout(this.chatClearConfirmTimer);
+      this.chatClearConfirmTimer = window.setTimeout(() => {
+        this.resetChatClearConfirm();
+      }, 3550);
+      return;
+    }
+    this.resetChatClearConfirm();
+    this.currentChatRecords = [];
+    this.renderChatHistoryViews(false);
+    const persistUid = this.getPersistablePeerUid();
+    if (persistUid) {
+      await clearVisitChatHistory(persistUid);
+    }
+  }
+
+  private renderChatHistoryViews(scrollToBottom = false): void {
+    const isAnon = Boolean(this.room?.anonymous);
+    const isDemo = this.demoMode;
+    const metaText = isDemo
+      ? '🐾 演示仅本次可见'
+      : isAnon
+        ? '🎲 匿名仅本局 · 加好友留存'
+        : this.chatHistoryEnabled
+          ? '🔒 仅存本机 · 服务端不存'
+          : '🫥 阅后即焚 · 不写硬盘';
+    const isEphemeral = isDemo || isAnon || !this.chatHistoryEnabled;
+
+    for (const metaEl of [this.chatHistoryMetaEl, this.coopChatHistoryMetaEl]) {
+      if (!metaEl) continue;
+      metaEl.textContent = metaText;
+      metaEl.classList.toggle('is-ephemeral', isEphemeral);
+    }
+
+    for (const toggleBtn of [this.btnChatSaveToggleEl, this.btnCoopChatSaveToggleEl]) {
+      if (!toggleBtn) continue;
+      toggleBtn.textContent = this.chatHistoryEnabled ? '💾 留存' : '🫥 不存';
+      toggleBtn.classList.toggle('is-off', !this.chatHistoryEnabled);
+      toggleBtn.title = this.chatHistoryEnabled
+        ? '当前会保存在本机（最多保留200条/30天，服务端从不留存）；点击切换为阅后即焚'
+        : '当前为阅后即焚模式（新消息仅本次会话可见，退出即清空）；点击恢复本机留存';
+    }
+
+    for (const clearBtn of [this.btnChatClearEl, this.btnCoopChatClearEl]) {
+      if (!clearBtn) continue;
+      clearBtn.disabled = this.currentChatRecords.length === 0;
+    }
+
+    const containers = [this.chatHistoryListEl, this.coopChatHistoryListEl];
+    const nowMs = Date.now();
+    const peerLabel = this.getPeerDisplayName();
+
+    for (const container of containers) {
+      if (!container) continue;
+      const wasNearBottom =
+        scrollToBottom || container.scrollHeight - container.scrollTop - container.clientHeight < 28;
+      container.innerHTML = '';
+
+      if (this.currentChatRecords.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'vcp-history-empty';
+        empty.textContent = isAnon
+          ? '本局匿名气泡会暂存在这里，离开自动清空'
+          : this.chatHistoryEnabled
+            ? '暂无聊天记录 · 发气泡或小纸条会保存在本机'
+            : '阅后即焚中 · 本次对话离开房间后自动清空';
+        container.appendChild(empty);
+        continue;
+      }
+
+      const frag = document.createDocumentFragment();
+      for (const rec of this.currentChatRecords) {
+        const row = document.createElement('div');
+        row.className = `vcp-msg-row ${rec.dir === 'self' ? 'is-self' : 'is-peer'}${rec.kind === 'note' ? ' is-note' : ''}`;
+
+        const bubble = document.createElement('button');
+        bubble.type = 'button';
+        bubble.className = 'vcp-msg-bubble';
+        bubble.title = '点击复制此消息';
+        const prefix = rec.kind === 'note' ? `${rec.gift || '📝'} ` : '';
+        bubble.textContent = `${prefix}${rec.text}`;
+        bubble.addEventListener('mousedown', (e) => e.preventDefault());
+        bubble.addEventListener('click', (e) => {
+          e.stopPropagation();
+          void copyTextToClipboard(rec.text).then((ok) => {
+            if (!ok) return;
+            bubble.classList.add('is-copied');
+            const prevMeta = meta.textContent;
+            meta.textContent = '✓ 已复制';
+            window.setTimeout(() => {
+              bubble.classList.remove('is-copied');
+              meta.textContent = prevMeta;
+            }, 900);
+          });
+        });
+
+        const meta = document.createElement('span');
+        meta.className = 'vcp-msg-meta';
+        const who = rec.dir === 'self' ? '我' : (rec.senderNick || peerLabel);
+        const timeStr = formatVisitChatTime(rec.ts, nowMs);
+        meta.textContent = timeStr ? `${who} · ${timeStr}` : who;
+
+        row.append(bubble, meta);
+        frag.appendChild(row);
+      }
+      container.appendChild(frag);
+      if (wasNearBottom) {
+        container.scrollTop = container.scrollHeight;
+      }
+    }
   }
 
   private handleRelayMessage(msg: Record<string, unknown>): void {
@@ -6507,12 +8188,14 @@ export class DesktopVisitManager {
       const gift = typeof msg.gift === 'string' && msg.gift ? msg.gift.slice(0, 6) : '📝';
       if (text) {
         this.pinStickyNote({ fromNick: peerNick, text, gift, createdAt: Date.now() });
+        this.recordChatMessage('peer', 'note', text, gift);
       }
       return;
     }
     if (t === 'v_note_moderated') {
       const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 36) : '喵喵喵~';
       const muted = Boolean(msg.muted);
+      this.syncModeratedChatRecord('note', text);
       this.lastNotice = muted
         ? '🐾 触发敏感词过多，自由聊天暂时冷却中~'
         : `🐾 便签已自动转为「${text}」`;
@@ -6526,6 +8209,7 @@ export class DesktopVisitManager {
       const level = String(msg.level || 'l2');
       const muted = Boolean(msg.muted);
       if (txt) {
+        this.syncModeratedChatRecord('bubble', txt);
         this.showHostBubble(`💬 ${txt}`, 3600);
       }
       if (muted) {
@@ -6541,7 +8225,10 @@ export class DesktopVisitManager {
     }
     if (t === 'v_bubble' || t === 'p_bubble') {
       const txt = String(msg.text || '').trim().slice(0, 32);
-      if (txt) this.showGuestBubble(`💬 ${txt}`, 4800);
+      if (txt) {
+        this.showGuestBubble(`💬 ${txt}`, 4800);
+        this.recordChatMessage('peer', 'bubble', txt);
+      }
       return;
     }
     if (t === 'p_score_chunk') {
@@ -6736,6 +8423,66 @@ export class DesktopVisitManager {
       }
       return;
     }
+    if (t.startsWith('v_plugin_')) {
+      this.host.onRemotePluginMessage?.(msg);
+      if (t === 'v_plugin_invite') {
+        void this.showIncomingPluginInvite(msg);
+      } else if (t === 'v_plugin_invite_reply') {
+        const pid = typeof msg.pluginId === 'string' ? msg.pluginId.trim() : '';
+        const accept = Boolean(msg.accept);
+        const matchingOutgoing =
+          this.outgoingInvite?.kind === 'plugin' && (!pid || this.outgoingInvite.pluginId === pid)
+            ? this.outgoingInvite
+            : null;
+        const title = matchingOutgoing?.title?.trim() || pid || '联机技能';
+        if (!pid || this.outgoingPluginInvite?.id === pid) {
+          this.outgoingPluginInvite = null;
+        }
+        if (matchingOutgoing) {
+          this.clearOutgoingInvite(false);
+        }
+        const displayPeer = this.getPeerDisplayName();
+        if (accept) {
+          if (pid && this.host.isTauri) {
+            this.autoJoinedPlugin = { id: pid, at: Date.now() };
+            const acceptMsg = `🎉 ${displayPeer} 接受了《${title}》，正在打开联机窗口…`;
+            this.lastNotice = acceptMsg;
+            this.lastNoticeKind = 'ok';
+            this.showHostBubble(acceptMsg, 2600);
+            this.broadcastState();
+            void invoke('skills_open_window', { id: pid }).catch((err) => {
+              if (this.autoJoinedPlugin?.id === pid) {
+                this.autoJoinedPlugin = null;
+              }
+              this.showHostBubble(`⚠️ 打开《${title}》失败：${String(err || '')}`, 3600);
+            });
+          }
+        } else {
+          const declineMsg = `😅 ${displayPeer} 暂时婉拒了《${title}》邀请`;
+          this.lastNotice = declineMsg;
+          this.lastNoticeKind = 'warn';
+          catAudio.playAgentNotice('waiting');
+          this.showHostBubble(declineMsg, 4200);
+          this.broadcastState();
+        }
+      } else if (t === 'v_plugin_invite_cancel') {
+        this.pluginInviteSeq++;
+        const pid = typeof msg.pluginId === 'string' ? msg.pluginId : '';
+        if (this.pendingPluginInvite && (!pid || this.pendingPluginInvite.pluginId === pid)) {
+          const name = this.pendingPluginInvite.skillName;
+          const peerName = this.getPeerDisplayName();
+          this.pendingPluginInvite = null;
+          document.body.classList.remove('visit-knock-priority');
+          this.knockCardEl.classList.add('hidden');
+          this.syncMainPriorityOnTop();
+          this.showHostBubble(`🎮 ${peerName} 取消了《${name}》邀请`, 2800);
+          this.host.requestLayoutRefresh();
+          this.onStageLayoutUpdated();
+          this.broadcastState();
+        }
+      }
+      return;
+    }
     if (t.startsWith('p_')) {
       this.host.onRemotePianoMessage(msg);
     }
@@ -6872,7 +8619,7 @@ export class DesktopVisitManager {
       const gxPct = 50 + guestShift;
       this.repositionVisitBubbles();
       let overlapsOverhead = false;
-      if (this.pendingPianoInvite || this.pendingGameInvite) {
+      if (this.pendingPianoInvite || this.pendingGameInvite || this.pendingPluginInvite) {
         const stageRect = this.layerEl.getBoundingClientRect();
         const cardRect = this.knockCardEl.getBoundingClientRect();
         const cardW = Math.max(154, cardRect.width || 196);
@@ -6944,6 +8691,11 @@ export class DesktopVisitManager {
       els = [this.outgoingInviteBarEl, this.knockCardEl, this.stickyNoteEl];
     } else if (this.host.isPianoActive()) {
       els = [this.outgoingInviteBarEl, this.knockCardEl, this.polaroidToastEl];
+      if (this.isCoopSocialDockActive()) {
+        if (this.coopSocialInlineSlotEl) els.push(this.coopSocialInlineSlotEl);
+        if (this.coopChatPopoverEl) els.push(this.coopChatPopoverEl);
+        if (this.coopFriendReqToastEl) els.push(this.coopFriendReqToastEl);
+      }
     } else {
       els = [
         this.outgoingInviteBarEl,
@@ -7091,6 +8843,10 @@ export class DesktopVisitManager {
   }
 
   private showGuestBubble(text: string, ms = 3000): void {
+    if (this.isCoopSocialDockActive()) {
+      this.pushCoopSocialBubble('peer', text, ms);
+      return;
+    }
     if (this.usesIndependentGuestWindow()) {
       this.emitGuestWindowFx({ kind: 'bubble', text, ms });
       return;
@@ -7169,6 +8925,10 @@ export class DesktopVisitManager {
   }
 
   private showHostBubble(text: string, ms = 3000): void {
+    if (this.isCoopSocialDockActive()) {
+      this.pushCoopSocialBubble('self', text, ms);
+      return;
+    }
     this.hostBubbleEl.textContent = text;
     this.hostBubbleEl.classList.remove('hidden');
     if (this.phase === 'idle' && !this.host.isPianoActive()) {
@@ -7235,6 +8995,7 @@ export class DesktopVisitManager {
       matching: this.matching,
       matchVibe: this.matchVibe,
       matchQueueSize: this.matchQueueSize,
+      matchLobbyStats: this.matchLobbyStats,
       pendingKnock: this.pendingKnock,
       outgoingKnock: this.outgoingKnock,
       room: this.room,
@@ -7247,7 +9008,9 @@ export class DesktopVisitManager {
   }
 
   private broadcastState(): void {
+    this.syncHostKnittingSuppression();
     this.syncHostHoverPillUI();
+    this.syncCoopSocialDockUI();
     const snap = this.getPublicSnapshot();
     if (this.host.isTauri) {
       void emit(VISIT_EVENT_STATE, snap).catch(() => {});

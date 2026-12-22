@@ -2243,7 +2243,7 @@ export function apply(ctx, config = {{}}) {{
   }}, HEARTBEAT_MS);
   heartbeat.unref?.();
 
-  ctx.on('dispose', () => {{
+  const cleanup = () => {{
     clearInterval(heartbeat);
     offEvent?.();
     offDisposed?.();
@@ -2254,7 +2254,15 @@ export function apply(ctx, config = {{}}) {{
       }}
     }}
     sessions.clear();
-  }});
+  }};
+
+  // Run cleanup when the plugin unloads. Cordis 4 has no 'dispose' event; `ctx.effect`
+  // (Cordis 3 and 4) calls the function we return on unload. Very old builds lack `effect`.
+  if (typeof ctx.effect === 'function') {{
+    ctx.effect(() => cleanup);
+  }} else {{
+    ctx.on('dispose', cleanup);
+  }}
 }}
 "#,
         ver = SERVER_VERSION,
@@ -2267,7 +2275,7 @@ export function apply(ctx, config = {{}}) {{
                 return Ok(());
             }
         }
-        std::fs::write(path, content.as_bytes())
+        crate::config::write_file_safely(&path, content.as_bytes())
     };
 
     write_if_changed(plugin_dir.join("package.json"), &package_json).ok()?;
@@ -2284,7 +2292,7 @@ export function apply(ctx, config = {{}}) {{
     let tgz_path = plugin_dir.join("dsh-kurocat.tgz");
     let tgz_same = std::fs::read(&tgz_path).map(|b| b == tgz_bytes).unwrap_or(false);
     if !tgz_same {
-        let _ = std::fs::write(&tgz_path, &tgz_bytes);
+        let _ = crate::config::write_file_safely(&tgz_path, &tgz_bytes);
     }
     Some(plugin_dir)
 }
@@ -5051,6 +5059,8 @@ mod tests {
             "cacheWriteTokens",
             "inputTokens",
             "outputTokens",
+            // Cordis 4 has no 'dispose' event: cleanup must be registered via ctx.effect
+            "ctx.effect(() => cleanup)",
         ] {
             assert!(idx.contains(needle), "dsh-kurocat index.js missing {needle}");
         }
