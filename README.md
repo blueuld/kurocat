@@ -76,6 +76,12 @@
   </a>
 </p>
 
+<p>
+  <a href="https://kurocat.org/go/wanjiadongli/" target="_blank" rel="noopener sponsored">
+    <img src="docs/wanjiadongli-promo-banner.svg" alt="玩家动力 · 玩《黑神话》《赛博朋克2077》《星露谷》等千万款单机游戏！一键安装使用Mod/修改器，搭配桌宠同步拍键更带感！！" width="100%" />
+  </a>
+</p>
+
 ---
 
 <a id="skills"></a>
